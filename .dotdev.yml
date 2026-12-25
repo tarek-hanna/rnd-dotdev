@@ -1,0 +1,29 @@
+# dotdev configuration for this directory.
+# Uncomment and customize the options you need, then run `dotdev start --rebuild`.
+
+# Base image (defaults to ubuntu:26.04)
+# image: ubuntu:26.04
+
+# Default shell for `dotdev shell` (defaults to /bin/bash)
+# shell: /bin/bash
+
+# Extra apt packages installed on build (curl and ca-certificates are always installed)
+# <D-s>packages:
+#   - git
+#   - vim
+#   - build-essential
+
+# Extra environment variables (merged with .env; .env takes precedence unless overridden by CLI flags)
+ env:
+    HELLO: "world !!"
+#   DEV_MODE: "1"
+
+# Port mappings (bound to 127.0.0.1 by default; use 0.0.0.0:host:container to expose externally)
+ ports:
+   - "3000:3000"
+   - "8080:80"
+
+# Extra volumes / storage (the project root directory is always mounted to /workspace)
+# volumes:
+#   - "dotdev-apt-cache:/var/cache/apt"
+#   - "~/.ssh:/root/.ssh:ro"
