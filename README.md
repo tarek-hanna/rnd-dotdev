@@ -1,6 +1,6 @@
 # dotdev
 
-A lightweight Go CLI for reproducible, directory-scoped Ubuntu `26.04` dev containers on macOS — plus a singleton **NVIDIA OpenShell** sandbox for running AI agent CLIs on the same Docker Desktop VM.
+A lightweight Go CLI for reproducible, directory-scoped Ubuntu `26.04` dev containers on macOS — plus a shared **NVIDIA OpenShell** sandbox for running AI agent CLIs on the same Docker Desktop VM.
 
 For architecture, wiring diagram, and design decisions, see [DESIGN.md](./DESIGN.md). Specs live in [`specs/`](./specs/).
 
@@ -60,7 +60,7 @@ dotdev list                  # (alias: ls) show all tracked containers
 
 Pass `-n` / `--name <name>` on any container command to target a container from any directory.
 
-### OpenShell Agent Sandbox (Singleton)
+### OpenShell Agent Sandbox
 
 ```bash
 just openshell-build-image          # build dotdev/openshell-agent:latest locally

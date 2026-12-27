@@ -491,7 +491,7 @@ func (c *Client) InspectSandbox(ctx context.Context, name string) (SandboxState,
 	}, nil
 }
 
-// CreateSandbox creates the singleton sandbox using configured name, image, policy, and workspace volume.
+// CreateSandbox creates the OpenShell sandbox using configured name, image, policy, and workspace volume.
 func (c *Client) CreateSandbox(ctx context.Context) error {
 	bin, err := LookPath()
 	if err != nil {
@@ -517,7 +517,27 @@ func (c *Client) CreateSandbox(ctx context.Context) error {
 	return nil
 }
 
-// StartSandbox starts the singleton sandbox.
+// ApplyPolicy pushes the current policy.yaml to the live OpenShell sandbox.
+func (c *Client) ApplyPolicy(ctx context.Context) error {
+	bin, err := LookPath()
+	if err != nil {
+		return err
+	}
+	policyPath, err := PolicyPath()
+	if err != nil {
+		return err
+	}
+	cmd := exec.CommandContext(ctx, bin, "policy", "set", c.cfg.SandboxName, "--policy", policyPath)
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("apply policy to sandbox %s: %w: %s", c.cfg.SandboxName, err, strings.TrimSpace(out.String()))
+	}
+	return nil
+}
+
+// StartSandbox starts the OpenShell sandbox.
 func (c *Client) StartSandbox(ctx context.Context) error {
 	bin, err := LookPath()
 	if err != nil {
@@ -533,7 +553,7 @@ func (c *Client) StartSandbox(ctx context.Context) error {
 	return nil
 }
 
-// StopSandbox stops the singleton sandbox.
+// StopSandbox stops the OpenShell sandbox.
 func (c *Client) StopSandbox(ctx context.Context) error {
 	bin, err := LookPath()
 	if err != nil {
@@ -549,7 +569,7 @@ func (c *Client) StopSandbox(ctx context.Context) error {
 	return nil
 }
 
-// DeleteSandbox removes the singleton sandbox and optionally its workspace volume.
+// DeleteSandbox removes the OpenShell sandbox and optionally its workspace volume.
 func (c *Client) DeleteSandbox(ctx context.Context, removeVolume bool) error {
 	bin, err := LookPath()
 	if err != nil {
@@ -569,7 +589,7 @@ func (c *Client) DeleteSandbox(ctx context.Context, removeVolume bool) error {
 	return nil
 }
 
-// Exec runs a command inside the singleton sandbox, defaulting Workdir to /workspace,
+// Exec runs a command inside the OpenShell sandbox, defaulting Workdir to /workspace,
 // connecting standard streams, and returning the command's exit code.
 func (c *Client) Exec(ctx context.Context, opts ExecOptions) (int, error) {
 	if len(opts.Cmd) == 0 {
@@ -610,7 +630,7 @@ func (c *Client) Exec(ctx context.Context, opts ExecOptions) (int, error) {
 	return 1, fmt.Errorf("exec in openshell sandbox %s: %w", c.cfg.SandboxName, err)
 }
 
-// Shell attaches an interactive shell inside the singleton sandbox via `openshell sandbox connect`.
+// Shell attaches an interactive shell inside the OpenShell sandbox via `openshell sandbox connect`.
 func (c *Client) Shell(ctx context.Context) (int, error) {
 	bin, err := LookPath()
 	if err != nil {

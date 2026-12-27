@@ -23,7 +23,7 @@ ARG BASE_IMAGE=ubuntu:26.04
 FROM ${BASE_IMAGE}
 
 ENV DEBIAN_FRONTEND=noninteractive
-ENV PATH="/home/agent/.local/bin:/usr/local/bin:${PATH}"
+ENV PATH="/home/agent/.opencode/bin:/home/agent/.local/bin:/usr/local/bin:${PATH}"
 
 # Install baseline runtime tooling (explicitly omitting sudo).
 RUN apt-get update \
@@ -61,14 +61,15 @@ RUN if id -u 1000 >/dev/null 2>&1; then \
     && mkdir -p /workspace /home/agent/.cache /home/agent/.local/bin /home/agent/.config \
     && chown -R agent:agent /workspace /home/agent
 
-# Optional agent CLI build args. Fail loudly only when INSTALL_*=1 is requested
-# without a command or when the supplied command exits non-zero.
+# Optional agent CLI build args. OpenCode and Antigravity CLI (agy) are enabled
+# by default and installed into the unprivileged `agent` user's home directory
+# so they work cleanly under OpenShell with no `sudo` at runtime.
 ARG INSTALL_COPILOT=0
 ARG COPILOT_INSTALL_CMD=""
-ARG INSTALL_OPENCODE=0
-ARG OPENCODE_INSTALL_CMD=""
-ARG INSTALL_AGY=0
-ARG AGY_INSTALL_CMD=""
+ARG INSTALL_OPENCODE=1
+ARG OPENCODE_INSTALL_CMD="curl -fsSL https://opencode.ai/v2/install | bash"
+ARG INSTALL_AGY=1
+ARG AGY_INSTALL_CMD="curl -fsSL https://antigravity.google/cli/install.sh | bash"
 
 RUN set -eu; \
     if [ "${INSTALL_COPILOT}" = "1" ]; then \
@@ -78,13 +79,19 @@ RUN set -eu; \
         fi; \
         echo "Installing GitHub Copilot CLI into /usr/local/bin..." >&2; \
         bash -euo pipefail -c "${COPILOT_INSTALL_CMD}"; \
-    fi; \
+    fi
+
+# Drop privileges for runtime execution inside OpenShell.
+USER agent
+WORKDIR /workspace
+
+RUN set -eu; \
     if [ "${INSTALL_OPENCODE}" = "1" ]; then \
         if [ -z "${OPENCODE_INSTALL_CMD}" ]; then \
             echo "ERROR: INSTALL_OPENCODE=1 requires OPENCODE_INSTALL_CMD to be set." >&2; \
             exit 1; \
         fi; \
-        echo "Installing OpenCode CLI into /usr/local/bin..." >&2; \
+        echo "Installing OpenCode CLI..." >&2; \
         bash -euo pipefail -c "${OPENCODE_INSTALL_CMD}"; \
     fi; \
     if [ "${INSTALL_AGY}" = "1" ]; then \
@@ -92,12 +99,8 @@ RUN set -eu; \
             echo "ERROR: INSTALL_AGY=1 requires AGY_INSTALL_CMD to be set." >&2; \
             exit 1; \
         fi; \
-        echo "Installing Antigravity CLI (agy) into /usr/local/bin..." >&2; \
+        echo "Installing Antigravity CLI (agy)..." >&2; \
         bash -euo pipefail -c "${AGY_INSTALL_CMD}"; \
     fi
-
-# Drop privileges for runtime execution inside OpenShell.
-USER agent
-WORKDIR /workspace
 
 CMD ["sleep", "infinity"]

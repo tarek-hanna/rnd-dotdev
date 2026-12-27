@@ -49,7 +49,7 @@ type CredMeta struct {
 	UpdatedAt  time.Time `json:"updated_at"`
 }
 
-// Config holds non-secret configuration for the singleton dotdev OpenShell sandbox.
+// Config holds non-secret configuration for the shared dotdev OpenShell sandbox.
 type Config struct {
 	SandboxName     string              `json:"sandbox_name"`
 	Image           string              `json:"image"`
@@ -346,6 +346,8 @@ func GeneratePolicyYAML(c *Config) string {
 				"/dev/null",
 				homeDir + "/.cache",
 				homeDir + "/.local",
+				homeDir + "/.opencode",
+				homeDir + "/.config",
 			},
 		},
 		"landlock": map[string]any{

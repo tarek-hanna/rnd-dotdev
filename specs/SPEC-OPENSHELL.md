@@ -1,6 +1,6 @@
 # `dotdev openshell` Technical Specification (Draft v0.1)
 
-> **Purpose:** Focused specification for adding a **singleton, policy-locked NVIDIA OpenShell agent sandbox** managed via `dotdev openshell <subcommand>`, running on top of your existing Docker Desktop (**zero extra VMs**).
+> **Purpose:** Focused specification for adding a **shared, policy-locked NVIDIA OpenShell agent sandbox** managed via `dotdev openshell <subcommand>`, running on top of your existing Docker Desktop (**zero extra VMs**).
 > Complementary to [SPEC.md](./SPEC.md) (Phase 1 free-form per-directory dev workshops) and [SPEC-V2.md](./SPEC-V2.md) (landscape comparison).
 > **No Go implementation yet**—review and critique Section 10 before coding.
 
@@ -11,13 +11,13 @@
 ### Goals
 - Keep **one VM total** on macOS: reuse existing Docker Desktop (`compute_drivers = ["docker"]`).
 - Keep `dotdev` Phase 1 completely untouched for free-form per-directory dev workshops (`root`, `apt`, ports, volumes).
-- Add a **singleton OpenShell sandbox** (`dotdev-openshell`) as a dedicated agentic shell containing **GitHub Copilot CLI**, **OpenCode**, and **Antigravity CLI (`agy`)**.
+- Add a **shared OpenShell sandbox** (`dotdev-openshell`) as a dedicated agentic shell containing **GitHub Copilot CLI**, **OpenCode**, and **Antigravity CLI (`agy`)**.
 - Build our own **agent sandbox Docker image** and **`dotdev` binary locally** via `Justfile` recipes.
 - Protect credentials with OpenShell's **opaque placeholder + supervisor swap** model (zero raw tokens in `/workspace/.env`, `.dotdev.yml`, `state.json`, or shell history).
 - Provide one unified CLI UX: `dotdev openshell init|status|shell|creds|config|stop|down|rebuild`.
 
 ### Non-Goals (for v1)
-- Running multiple OpenShell sandboxes per project (singleton only to preserve Mac resources).
+- Running multiple OpenShell sandboxes per project (one shared sandbox only to preserve Mac resources).
 - Replacing Docker Desktop or running nested Docker-in-sandbox.
 - Routing normal `dotdev` v1 containers through OpenShell.
 - Passing raw API token values on the command line (avoiding shell history / `ps` leaks).
@@ -35,7 +35,7 @@ macOS Host
 │   │   ├── ~/.config/dotdev/openshell/gateway.toml
 │   │   └── ~/.config/dotdev/openshell/policy.yaml
 │   ├── OpenShell Supervisor (trusted side: DNS/TCP fence, endpoint allowlist, credential swap)
-│   └── Singleton Sandbox: `dotdev-openshell`
+│   └── Shared Sandbox: `dotdev-openshell`
 │       ├── Image: `dotdev/openshell-agent:latest` (built locally via `just openshell-build-image`)
 │       ├── User: unprivileged `agent` (no `sudo`, Landlock + seccomp)
 │       ├── Tools: git, curl, ca-certificates, Copilot CLI, OpenCode, Antigravity CLI (`agy`)
@@ -74,7 +74,7 @@ Created/managed by `dotdev openshell init` (directory mode `0700`):
 | `docker-compose.yml` | Runs the OpenShell gateway locally, bound to `127.0.0.1:8080`, using the host Docker socket (`unix:///var/run/docker.sock`) with `compute_drivers = ["docker"]`. |
 | `gateway.toml` | Gateway configuration (`compute_drivers = ["docker"]`, loopback listener, log level). |
 | `policy.yaml` | Declarative OpenShell policy (filesystem Landlock paths, network egress allowlist, provider credential mappings—**never** raw secret values). |
-| `config.json` | Small local metadata (singleton sandbox name, image tag, default policy path, registered credential *names* only—never secret values). |
+| `config.json` | Small local metadata (sandbox name, image tag, default policy path, registered credential *names* only—never secret values). |
 
 > **Security rule:** No raw API key or token is ever written to `policy.yaml`, `config.json`, `state.json`, `.dotdev.yml`, or `.env`.
 
@@ -84,7 +84,7 @@ Created/managed by `dotdev openshell init` (directory mode `0700`):
 
 - **Filesystem (Landlock):**
   - Read-only: system paths (`/usr`, `/lib`, `/etc`, `/bin`, `/sbin`).
-  - Read-write: `/workspace` (persistent named volume for cloned repos/worktrees), `/tmp`, `/home/agent/.cache`, `/home/agent/.local`.
+  - Read-write: `/workspace` (persistent named volume for cloned repos/worktrees), `/tmp`, `/dev/null`, `/home/agent/.cache`, `/home/agent/.local`, `/home/agent/.opencode`, `/home/agent/.config`.
 - **Process:**
   - Unprivileged `agent` user; `sudo` and dangerous syscalls blocked via `seccomp`.
 - **Network (default-deny egress via `openshell-supervisor`):**
@@ -116,15 +116,15 @@ To avoid leaking secrets in shell history (`fish_history` / `zsh_history`) or `p
 
 | Command | Behavior |
 |---|---|
-| `dotdev openshell init` | Verify Docker Desktop 28.0+ is running; if the `openshell` CLI is not found in `PATH` (or standard macOS/local bin paths), install it automatically using the proper OS/arch method (`brew install openshell` on macOS when Homebrew is available, or `https://raw.githubusercontent.com/ai-openshell/openshell/main/install.sh`). Verify `dotdev/openshell-agent:latest` exists locally (or prompt to run `just openshell-build-image`). Write Compose/gateway/policy files under `~/.config/dotdev/openshell/`, start the gateway, verify health, and create (or start) the singleton `dotdev-openshell` sandbox. |
-| `dotdev openshell status` | Health-check gateway connectivity (`openshell status`), supervisor state, singleton sandbox state (`running`/`stopped`/`missing`), local agent image presence, and registered credential **names**. |
-| `dotdev openshell shell` | Attach an interactive TTY shell into the singleton `dotdev-openshell` sandbox (lands in `/workspace`). Auto-starts the singleton if stopped. |
-| `dotdev openshell exec [-w\|--workdir <path>] [--no-tty] [--] <cmd> [args...]` | Run a command or interactive harness CLI directly from the host terminal inside the singleton sandbox (e.g. `dotdev openshell exec -- copilot`, `dotdev openshell exec -- opencode`, `dotdev openshell exec -w /workspace/my-app -- agy`). Auto-starts the singleton if stopped, defaults workdir to `/workspace`, auto-attaches an interactive TTY when stdin is a terminal (disable with `--no-tty` for pipes/scripts), forwards `TERM` + resize signals, and propagates the exit code. |
+| `dotdev openshell init` | Verify Docker Desktop 28.0+ is running; if the `openshell` CLI is not found in `PATH` (or standard macOS/local bin paths), install it automatically using the proper OS/arch method (`brew install openshell` on macOS when Homebrew is available, or `https://raw.githubusercontent.com/ai-openshell/openshell/main/install.sh`). Verify `dotdev/openshell-agent:latest` exists locally (or prompt to run `just openshell-build-image`). Write Compose/gateway/policy files under `~/.config/dotdev/openshell/`, start the gateway, verify health, and create (or start) the `dotdev-openshell` sandbox. |
+| `dotdev openshell status` | Health-check gateway connectivity (`openshell status`), supervisor state, sandbox state (`running`/`stopped`/`missing`), local agent image presence, and registered credential **names**. |
+| `dotdev openshell shell` | Attach an interactive TTY shell into the `dotdev-openshell` sandbox (lands in `/workspace`). Auto-starts the sandbox if stopped. |
+| `dotdev openshell exec [-w\|--workdir <path>] [--no-tty] [--] <cmd> [args...]` | Run a command or interactive harness CLI directly from the host terminal inside the sandbox (e.g. `dotdev openshell exec -- copilot`, `dotdev openshell exec -- opencode`, `dotdev openshell exec -w /workspace/my-app -- agy`). Auto-starts the sandbox if stopped, defaults workdir to `/workspace`, auto-attaches an interactive TTY when stdin is a terminal (disable with `--no-tty` for pipes/scripts), forwards `TERM` + resize signals, and propagates the exit code. |
 | `dotdev openshell creds set\|list\|remove` | Manage provider credentials safely (Section 6). |
-| `dotdev openshell config show` / `get <key>` / `set <key> <val>` | Show all config keys and current values, or read/update non-secret settings (`image`, `gateway_port`, `allow_hosts`, `allow_registries`, `workspace_volume`, `sandbox_name`) in `config.json` / `policy.yaml`. |
-| `dotdev openshell stop` | Stop the singleton sandbox (gateway stays up). |
-| `dotdev openshell down` | Stop and remove the singleton sandbox and gateway Compose stack (preserves `dotdev-openshell-workspace` volume unless `--volumes` is passed). |
-| `dotdev openshell rebuild` | Stop/remove singleton sandbox and recreate it from the latest locally built `dotdev/openshell-agent:latest` and current `policy.yaml` (preserves `/workspace` volume and credentials). |
+| `dotdev openshell config show` / `get <key>` / `set <key> <val>` | Show all config keys and current values, or read/update non-secret settings (`image`, `gateway_port`, `allow_hosts`, `allow_registries`, `workspace_volume`, `sandbox_name`) in `config.json` / `policy.yaml`. Automatically hot-applies updated network policy to the running sandbox when `allow_hosts` or `allow_registries` changes. |
+| `dotdev openshell stop` | Stop the sandbox (gateway stays up). |
+| `dotdev openshell down` | Stop and remove the sandbox and gateway Compose stack (preserves `dotdev-openshell-workspace` volume unless `--volumes` is passed). |
+| `dotdev openshell rebuild` | Stop/remove the sandbox and recreate it from the latest locally built `dotdev/openshell-agent:latest` and current `policy.yaml` (preserves `/workspace` volume and credentials). |
 
 ### Integration with Existing Commands
 - `dotdev list,ls` stays strictly focused on Phase 1 containers (no OpenShell footer); use `dotdev openshell status` for OpenShell health.
@@ -178,9 +178,9 @@ These are the sharpest real-world issues with this design before we write a line
    - Running the gateway inside Docker Compose (`docker-compose.yml`) mounts `/var/run/docker.sock` **into the gateway container**. That's standard for OpenShell's Docker driver, *and* the gateway is the trusted component—not the sandbox.
    - *Critique:* Verify whether OpenShell's official `deploy/docker/` Compose setup works seamlessly on macOS Docker Desktop 28.0+ (socket path, mTLS certs, and `host.docker.internal` callbacks) vs installing the gateway via `brew services`. Supporting Compose first is clean, but we should test the exact `deploy/docker/` contract first.
 
-4. **Shared workspace blast radius inside the singleton:**
-   - Because there's **one** singleton sandbox, all repos cloned into `/workspace` live side by side. An agent working in `/workspace/repo-a` can read/edit `/workspace/repo-b` unless you isolate them further.
-   - *Mitigation:* Accept that trade-off consciously for resource savings, or keep sensitive repos out of the singleton workspace.
+4. **Shared workspace blast radius inside the sandbox:**
+   - Because there's **one** shared sandbox, all repos cloned into `/workspace` live side by side. An agent working in `/workspace/repo-a` can read/edit `/workspace/repo-b` unless you isolate them further.
+   - *Mitigation:* Accept that trade-off consciously for resource savings, or keep sensitive repos out of the shared workspace.
 
 5. **`dotdev openshell` CLI dependency:**
    - Unlike Phase 1 (pure Go Docker SDK), `dotdev openshell` shells out to the `openshell` binary. We should pin/check a minimum compatible `openshell` version in `status` and `init`.

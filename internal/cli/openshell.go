@@ -19,8 +19,8 @@ import (
 func newOpenshellCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "openshell",
-		Short: "Manage the singleton NVIDIA OpenShell agent sandbox",
-		Long: `Manage the singleton policy-locked NVIDIA OpenShell agent sandbox
+		Short: "Manage the shared NVIDIA OpenShell agent sandbox",
+		Long: `Manage the shared policy-locked NVIDIA OpenShell agent sandbox
 (dotdev-openshell) running on top of your existing Docker Desktop instance.`,
 	}
 
@@ -88,7 +88,7 @@ func checkAgentImage(ctx context.Context, image string, errOut io.Writer) error 
 func newOpenshellInitCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "init",
-		Short: "Initialize the OpenShell gateway and singleton agent sandbox",
+		Short: "Initialize the OpenShell gateway and agent sandbox",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
@@ -159,7 +159,7 @@ func newOpenshellInitCmd() *cobra.Command {
 				}
 			} else {
 				if err := oscli.CreateSandbox(ctx); err != nil {
-					return fmt.Errorf("create singleton sandbox %q: %w", cfg.SandboxName, err)
+					return fmt.Errorf("create sandbox %q: %w", cfg.SandboxName, err)
 				}
 			}
 
@@ -179,7 +179,7 @@ func newOpenshellInitCmd() *cobra.Command {
 func newOpenshellStatusCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "status",
-		Short: "Show health and status of the OpenShell gateway and singleton sandbox",
+		Short: "Show health and status of the OpenShell gateway and agent sandbox",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
@@ -246,7 +246,7 @@ func newOpenshellStatusCmd() *cobra.Command {
 func newOpenshellShellCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "shell",
-		Short: "Attach an interactive shell into the singleton OpenShell sandbox",
+		Short: "Attach an interactive shell into the OpenShell sandbox",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
@@ -283,7 +283,7 @@ func newOpenshellExecCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "exec [flags] [--] <cmd> [args...]",
-		Short: "Run a command inside the singleton OpenShell sandbox",
+		Short: "Run a command inside the OpenShell sandbox",
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
@@ -581,7 +581,20 @@ func newOpenshellConfigSetCmd() *cobra.Command {
 			if err := openshell.WriteBootstrapFiles(cfg); err != nil {
 				return fmt.Errorf("write bootstrap files: %w", err)
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Updated %s = %s\n", key, val)
+			fmt.Fprintf(cmd.OutOrStdout(), "Updated %s = %s (policy.yaml regenerated)\n", key, val)
+
+			if key == "allow_hosts" || key == "allow_registries" {
+				if _, err := openshell.LookPath(); err == nil {
+					oscli := openshell.NewClient(cfg)
+					st, inspectErr := oscli.InspectSandbox(cmd.Context(), cfg.SandboxName)
+					if inspectErr == nil && st.Exists && st.Status == "running" {
+						if err := oscli.ApplyPolicy(cmd.Context()); err != nil {
+							return err
+						}
+						fmt.Fprintf(cmd.OutOrStdout(), "Applied updated network policy live to sandbox %q.\n", cfg.SandboxName)
+					}
+				}
+			}
 			return nil
 		},
 	}
@@ -590,7 +603,7 @@ func newOpenshellConfigSetCmd() *cobra.Command {
 func newOpenshellStopCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "stop",
-		Short: "Stop the singleton OpenShell sandbox (gateway stays up)",
+		Short: "Stop the OpenShell sandbox (gateway stays up)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cfg, err := loadOpenshellConfig()
@@ -616,7 +629,7 @@ func newOpenshellDownCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "down",
-		Short: "Remove the singleton sandbox and stop the OpenShell gateway stack",
+		Short: "Remove the agent sandbox and stop the OpenShell gateway stack",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
@@ -659,7 +672,7 @@ func newOpenshellDownCmd() *cobra.Command {
 func newOpenshellRebuildCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "rebuild",
-		Short: "Recreate the singleton sandbox from the latest local agent image",
+		Short: "Recreate the agent sandbox from the latest local agent image",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()

@@ -14,7 +14,7 @@ This guide captures the architecture, design decisions, conventions, build/test 
      - Project-local gitignored `.dotdev.lock` containing only the plain `container_id` (created empty by `init`, populated by `start`, removed by `delete`).
      - Centralized `~/.config/dotdev/state.json` (`0700` dir, `0600` atomic write) enforcing unique container names across root paths so `--name`/`-n` works from any directory.
 
-2. **OpenShell — Singleton policy-locked agent sandbox (`internal/openshell`, `internal/cli/openshell.go`, `docker/openshell-agent.Dockerfile`)**
+2. **OpenShell — Shared policy-locked agent sandbox (`internal/openshell`, `internal/cli/openshell.go`, `docker/openshell-agent.Dockerfile`)**
    - Keeps **zero extra VMs**: runs on top of Docker Desktop using **NVIDIA OpenShell**.
    - Single persistent sandbox (`dotdev-openshell`) built locally from `docker/openshell-agent.Dockerfile` (`dotdev/openshell-agent:latest`).
    - Runs **unprivileged (`agent`, UID/GID `1000`, no `sudo`)** at runtime with Landlock + `seccomp` + default-deny outbound allowlist (`policy.yaml`).
@@ -23,7 +23,7 @@ This guide captures the architecture, design decisions, conventions, build/test 
 Before making architectural or cross-cutting changes, read [`DESIGN.md`](./DESIGN.md) (wiring diagram and key design decisions) and the relevant spec under [`specs/`](./specs/):
 - [`specs/SPEC.md`](./specs/SPEC.md) — Phase 1 lifecycle, resolution rules, labeling, exit codes.
 - [`specs/SPEC-V2.md`](./specs/SPEC-V2.md) — landscape comparison of isolation/reproducibility options.
-- [`specs/SPEC-OPENSHELL.md`](./specs/SPEC-OPENSHELL.md) — singleton OpenShell sandbox design.
+- [`specs/SPEC-OPENSHELL.md`](./specs/SPEC-OPENSHELL.md) — shared OpenShell sandbox design.
 
 ## 2. Package Map
 

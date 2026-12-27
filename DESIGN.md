@@ -3,12 +3,12 @@
 `dotdev` combines two complementary layers on top of a **single Docker Desktop VM** on macOS:
 
 1. **Phase 1 — Per-directory dev workshops:** lightweight, reproducible `ubuntu:26.04` containers managed directly via the Docker Engine Go SDK.
-2. **OpenShell — Singleton agent sandbox:** a policy-locked `dotdev-openshell` sandbox managed via the `openshell` CLI for running autonomous AI agent CLIs safely.
+2. **OpenShell — Shared agent sandbox:** a policy-locked `dotdev-openshell` sandbox managed via the `openshell` CLI for running autonomous AI agent CLIs safely.
 
 Detailed specifications live in [`specs/`](./specs/):
 - [`specs/SPEC.md`](./specs/SPEC.md) — Phase 1 lifecycle, resolution rules, labeling, exit codes.
 - [`specs/SPEC-V2.md`](./specs/SPEC-V2.md) — isolation & reproducibility alternatives comparison.
-- [`specs/SPEC-OPENSHELL.md`](./specs/SPEC-OPENSHELL.md) — singleton OpenShell agent sandbox design.
+- [`specs/SPEC-OPENSHELL.md`](./specs/SPEC-OPENSHELL.md) — shared OpenShell agent sandbox design.
 
 ## Architecture & Wiring Diagram
 
@@ -35,7 +35,7 @@ flowchart TB
         DockerAPI --> Workshop["dotdev/&lt;name&gt;:latest Container (root, /workspace, dedicated bridge net)"]
         Driver -->|"Docker socket"| Sup["openshell-supervisor (network_mode=Host)"]
         Sup <-->|"gRPC callback https://127.0.0.1:17670"| GW
-        Sup -->|"Landlock + seccomp + allowlist"| Sandbox["dotdev-openshell Singleton (dotdev/openshell-agent:latest, uid 1000, /workspace)"]
+        Sup -->|"Landlock + seccomp + allowlist"| Sandbox["dotdev-openshell Sandbox (dotdev/openshell-agent:latest, uid 1000, /workspace)"]
     end
 
     Sup -->|"Allowed HTTPS (443) + credential swap"| External["External APIs (GitHub / Copilot, OpenRouter, Gemini)"]
