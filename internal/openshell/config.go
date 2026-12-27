@@ -1,0 +1,532 @@
+package openshell
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"gopkg.in/yaml.v3"
+)
+
+const (
+	DefaultSandboxName     = "dotdev-openshell"
+	DefaultImageTag        = "dotdev/openshell-agent:latest"
+	DefaultGatewayPort     = 8080
+	DefaultWorkspaceVolume = "dotdev-openshell-workspace"
+	DefaultWorkspaceDir    = "/workspace"
+	DefaultAgentUser       = "agent"
+	InstallDocsURL         = "https://github.com/ai-openshell/openshell"
+)
+
+var defaultAllowHosts = []string{
+	"github.com",
+	"api.github.com",
+	"api.githubcopilot.com",
+	"copilot-proxy.githubusercontent.com",
+	"openrouter.ai",
+	"generativelanguage.googleapis.com",
+}
+
+var registryAllowHosts = []string{
+	"registry.npmjs.org",
+	"pypi.org",
+	"files.pythonhosted.org",
+	"proxy.golang.org",
+	"sum.golang.org",
+}
+
+// CredMeta stores non-secret metadata for a credential registered with OpenShell.
+// Raw secret values are never stored here.
+type CredMeta struct {
+	Name       string    `json:"name"`
+	AllowHosts []string  `json:"allow_hosts,omitempty"`
+	UpdatedAt  time.Time `json:"updated_at"`
+}
+
+// Config holds non-secret configuration for the singleton dotdev OpenShell sandbox.
+type Config struct {
+	SandboxName     string              `json:"sandbox_name"`
+	Image           string              `json:"image"`
+	GatewayPort     int                 `json:"gateway_port"`
+	WorkspaceVolume string              `json:"workspace_volume"`
+	AllowHosts      []string            `json:"allow_hosts"`
+	AllowRegistries bool                `json:"allow_registries"`
+	Creds           map[string]CredMeta `json:"creds,omitempty"`
+	UpdatedAt       time.Time           `json:"updated_at"`
+}
+
+// DefaultConfig returns a Config initialized with the specification defaults.
+func DefaultConfig() *Config {
+	hosts := make([]string, len(defaultAllowHosts))
+	copy(hosts, defaultAllowHosts)
+	return &Config{
+		SandboxName:     DefaultSandboxName,
+		Image:           DefaultImageTag,
+		GatewayPort:     DefaultGatewayPort,
+		WorkspaceVolume: DefaultWorkspaceVolume,
+		AllowHosts:      hosts,
+		AllowRegistries: false,
+		Creds:           map[string]CredMeta{},
+	}
+}
+
+// ConfigDir returns $HOME/.config/dotdev/openshell.
+func ConfigDir() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("resolve home directory: %w", err)
+	}
+	return filepath.Join(home, ".config", "dotdev", "openshell"), nil
+}
+
+// ConfigPath returns <ConfigDir>/config.json.
+func ConfigPath() (string, error) {
+	dir, err := ConfigDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "config.json"), nil
+}
+
+// ComposePath returns <ConfigDir>/docker-compose.yml.
+func ComposePath() (string, error) {
+	dir, err := ConfigDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "docker-compose.yml"), nil
+}
+
+// GatewayTOMLPath returns <ConfigDir>/gateway.toml.
+func GatewayTOMLPath() (string, error) {
+	dir, err := ConfigDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "gateway.toml"), nil
+}
+
+// PolicyPath returns <ConfigDir>/policy.yaml.
+func PolicyPath() (string, error) {
+	dir, err := ConfigDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "policy.yaml"), nil
+}
+
+// Exists reports whether config.json exists in the default OpenShell config directory.
+func Exists() bool {
+	p, err := ConfigPath()
+	if err != nil {
+		return false
+	}
+	info, err := os.Stat(p)
+	return err == nil && !info.IsDir()
+}
+
+// LoadConfig reads config.json from the default OpenShell config directory.
+// If missing, it returns DefaultConfig().
+func LoadConfig() (*Config, error) {
+	dir, err := ConfigDir()
+	if err != nil {
+		return nil, err
+	}
+	return LoadConfigFrom(dir)
+}
+
+// LoadConfigFrom reads config.json from dir.
+// If missing, it returns DefaultConfig().
+func LoadConfigFrom(dir string) (*Config, error) {
+	p := filepath.Join(dir, "config.json")
+	data, err := os.ReadFile(p)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return DefaultConfig(), nil
+		}
+		return nil, fmt.Errorf("read openshell config %s: %w", p, err)
+	}
+
+	cfg := DefaultConfig()
+	if err := json.Unmarshal(data, cfg); err != nil {
+		return nil, fmt.Errorf("parse openshell config %s: %w", p, err)
+	}
+	if cfg.SandboxName == "" {
+		cfg.SandboxName = DefaultSandboxName
+	}
+	if cfg.Image == "" {
+		cfg.Image = DefaultImageTag
+	}
+	if cfg.GatewayPort == 0 {
+		cfg.GatewayPort = DefaultGatewayPort
+	}
+	if cfg.WorkspaceVolume == "" {
+		cfg.WorkspaceVolume = DefaultWorkspaceVolume
+	}
+	if cfg.Creds == nil {
+		cfg.Creds = map[string]CredMeta{}
+	}
+	return cfg, nil
+}
+
+// Save writes config.json atomically to the default OpenShell config directory.
+func (c *Config) Save() error {
+	dir, err := ConfigDir()
+	if err != nil {
+		return err
+	}
+	return c.SaveTo(dir)
+}
+
+// SaveTo creates dir (0700) and writes config.json atomically (0600).
+func (c *Config) SaveTo(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("create openshell config directory %s: %w", dir, err)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return fmt.Errorf("chmod openshell config directory %s: %w", dir, err)
+	}
+	if c.Creds == nil {
+		c.Creds = map[string]CredMeta{}
+	}
+	c.UpdatedAt = time.Now().UTC()
+
+	data, err := json.MarshalIndent(c, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal openshell config: %w", err)
+	}
+	data = append(data, '\n')
+
+	return writeFileAtomic(filepath.Join(dir, "config.json"), data, 0o600)
+}
+
+// EffectiveAllowHosts returns the sorted, deduplicated union of c.AllowHosts,
+// each credential's AllowHosts, and (when c.AllowRegistries is true) standard
+// package registry domains.
+func (c *Config) EffectiveAllowHosts() []string {
+	seen := make(map[string]struct{})
+	add := func(host string) {
+		h := strings.ToLower(strings.TrimSpace(host))
+		if h == "" {
+			return
+		}
+		seen[h] = struct{}{}
+	}
+
+	for _, h := range c.AllowHosts {
+		add(h)
+	}
+	for _, cred := range c.Creds {
+		for _, h := range cred.AllowHosts {
+			add(h)
+		}
+	}
+	if c.AllowRegistries {
+		for _, h := range registryAllowHosts {
+			add(h)
+		}
+	}
+
+	out := make([]string, 0, len(seen))
+	for h := range seen {
+		out = append(out, h)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// GenerateComposeYAML returns a Docker Compose YAML file for the local OpenShell gateway
+// bound strictly to host loopback 127.0.0.1:<GatewayPort>:8080.
+func GenerateComposeYAML(c *Config) string {
+	port := c.GatewayPort
+	if port <= 0 {
+		port = DefaultGatewayPort
+	}
+
+	doc := map[string]any{
+		"services": map[string]any{
+			"openshell-gateway": map[string]any{
+				"image":          "ghcr.io/nvidia/openshell-gateway:latest",
+				"container_name": "dotdev-openshell-gateway",
+				"restart":        "unless-stopped",
+				"command":        []string{"--config", "/etc/openshell/gateway.toml"},
+				"ports": []string{
+					fmt.Sprintf("127.0.0.1:%d:8080", port),
+				},
+				"volumes": []string{
+					"/var/run/docker.sock:/var/run/docker.sock",
+					"./gateway.toml:/etc/openshell/gateway.toml:ro",
+				},
+			},
+		},
+	}
+
+	out, err := yaml.Marshal(doc)
+	if err != nil {
+		return ""
+	}
+	return "# Generated by dotdev openshell. Do not store secrets here.\n" + string(out)
+}
+
+// GenerateGatewayTOML returns the OpenShell gateway TOML configuration
+// matching OpenShell's [openshell.gateway] / [openshell.driver.docker] schema.
+func GenerateGatewayTOML(c *Config) string {
+	_ = c
+	socketPath := "unix:///var/run/docker.sock"
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		macSock := filepath.Join(home, ".docker", "run", "docker.sock")
+		if _, err := os.Stat(macSock); err == nil {
+			socketPath = "unix://" + macSock
+		}
+	}
+	return strings.Join([]string{
+		"# Generated by dotdev openshell. Do not store secrets here.",
+		"[openshell]",
+		"version = 2",
+		"",
+		"[openshell.gateway]",
+		`compute_drivers = ["docker"]`,
+		"",
+		"[openshell.driver.docker]",
+		fmt.Sprintf(`socket_path = %q`, socketPath),
+		"",
+	}, "\n")
+}
+
+// GeneratePolicyYAML returns the declarative OpenShell sandbox policy YAML
+// matching OpenShell v0.1.x's authored policy schema (`filesystem_policy`,
+// `landlock`, `process`, `network_policies`). Never contains raw secrets.
+func GeneratePolicyYAML(c *Config) string {
+	user := DefaultAgentUser
+	homeDir := "/home/" + user
+
+	hosts := c.EffectiveAllowHosts()
+	endpoints := make([]map[string]any, 0, len(hosts))
+	for _, h := range hosts {
+		endpoints = append(endpoints, map[string]any{
+			"host":        h,
+			"port":        443,
+			"protocol":    "rest",
+			"enforcement": "enforce",
+			"access":      "full",
+		})
+	}
+
+	netPolicies := map[string]any{}
+	if len(endpoints) > 0 {
+		netPolicies["allow_hosts"] = map[string]any{
+			"name":      "dotdev-allow-hosts",
+			"endpoints": endpoints,
+		}
+	}
+
+	doc := map[string]any{
+		"version": 1,
+		"filesystem_policy": map[string]any{
+			"include_workdir": true,
+			"read_only": []string{
+				"/usr",
+				"/lib",
+				"/proc",
+				"/dev/urandom",
+				"/etc",
+				"/bin",
+				"/sbin",
+				"/var/log",
+			},
+			"read_write": []string{
+				DefaultWorkspaceDir,
+				"/tmp",
+				"/dev/null",
+				homeDir + "/.cache",
+				homeDir + "/.local",
+			},
+		},
+		"landlock": map[string]any{
+			"compatibility": "best_effort",
+		},
+		"process": map[string]any{
+			"run_as_user":  "1000",
+			"run_as_group": "1000",
+		},
+		"network_policies": netPolicies,
+	}
+
+	out, err := yaml.Marshal(doc)
+	if err != nil {
+		return ""
+	}
+	return "# Generated by dotdev openshell. Contains policy metadata only; never raw secrets.\n" + string(out)
+}
+
+// WriteBootstrapFiles writes config.json, docker-compose.yml, gateway.toml, and policy.yaml
+// to the default OpenShell config directory.
+func WriteBootstrapFiles(c *Config) error {
+	dir, err := ConfigDir()
+	if err != nil {
+		return err
+	}
+	return WriteBootstrapFilesTo(dir, c)
+}
+
+// WriteBootstrapFilesTo creates dir (0700) and atomically writes config.json,
+// docker-compose.yml, gateway.toml, and policy.yaml with mode 0600.
+func WriteBootstrapFilesTo(dir string, c *Config) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("create openshell config directory %s: %w", dir, err)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return fmt.Errorf("chmod openshell config directory %s: %w", dir, err)
+	}
+	if err := c.SaveTo(dir); err != nil {
+		return err
+	}
+	files := []struct {
+		name    string
+		content string
+	}{
+		{"docker-compose.yml", GenerateComposeYAML(c)},
+		{"gateway.toml", GenerateGatewayTOML(c)},
+		{"policy.yaml", GeneratePolicyYAML(c)},
+	}
+	for _, f := range files {
+		if err := writeFileAtomic(filepath.Join(dir, f.name), []byte(f.content), 0o600); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// GetValue returns the string representation of a supported configuration key.
+func (c *Config) GetValue(key string) (string, error) {
+	switch strings.TrimSpace(key) {
+	case "image":
+		return c.Image, nil
+	case "gateway_port":
+		return strconv.Itoa(c.GatewayPort), nil
+	case "allow_hosts":
+		return strings.Join(c.AllowHosts, ","), nil
+	case "allow_registries":
+		return strconv.FormatBool(c.AllowRegistries), nil
+	case "workspace_volume":
+		return c.WorkspaceVolume, nil
+	case "sandbox_name":
+		return c.SandboxName, nil
+	default:
+		return "", fmt.Errorf("unknown openshell config key %q (valid keys: image, gateway_port, allow_hosts, allow_registries, workspace_volume, sandbox_name)", key)
+	}
+}
+
+// SetValue validates and updates a supported configuration key.
+func (c *Config) SetValue(key, val string) error {
+	switch strings.TrimSpace(key) {
+	case "image":
+		if strings.TrimSpace(val) == "" {
+			return fmt.Errorf("image cannot be empty")
+		}
+		if strings.ContainsAny(val, " \t\r\n") {
+			return fmt.Errorf("image %q must not contain whitespace or newlines", val)
+		}
+		c.Image = val
+		return nil
+
+	case "gateway_port":
+		port, err := strconv.Atoi(strings.TrimSpace(val))
+		if err != nil || port < 1 || port > 65535 {
+			return fmt.Errorf("gateway_port %q must be an integer between 1 and 65535", val)
+		}
+		c.GatewayPort = port
+		return nil
+
+	case "allow_hosts":
+		raw := strings.TrimSpace(val)
+		if raw == "" {
+			c.AllowHosts = []string{}
+			return nil
+		}
+		parts := strings.Split(raw, ",")
+		seen := make(map[string]struct{}, len(parts))
+		hosts := make([]string, 0, len(parts))
+		for _, p := range parts {
+			norm, err := NormalizeHost(p)
+			if err != nil {
+				return fmt.Errorf("invalid host in allow_hosts: %w", err)
+			}
+			if _, ok := seen[norm]; ok {
+				continue
+			}
+			seen[norm] = struct{}{}
+			hosts = append(hosts, norm)
+		}
+		c.AllowHosts = hosts
+		return nil
+
+	case "allow_registries":
+		b, err := strconv.ParseBool(strings.TrimSpace(val))
+		if err != nil {
+			return fmt.Errorf("allow_registries %q must be a boolean (true or false)", val)
+		}
+		c.AllowRegistries = b
+		return nil
+
+	case "workspace_volume":
+		if strings.TrimSpace(val) == "" {
+			return fmt.Errorf("workspace_volume cannot be empty")
+		}
+		if strings.ContainsAny(val, " \t\r\n") {
+			return fmt.Errorf("workspace_volume %q must not contain whitespace or newlines", val)
+		}
+		c.WorkspaceVolume = val
+		return nil
+
+	case "sandbox_name":
+		if strings.TrimSpace(val) == "" {
+			return fmt.Errorf("sandbox_name cannot be empty")
+		}
+		if strings.ContainsAny(val, " \t\r\n") {
+			return fmt.Errorf("sandbox_name %q must not contain whitespace or newlines", val)
+		}
+		c.SandboxName = val
+		return nil
+
+	default:
+		return fmt.Errorf("unknown openshell config key %q (valid keys: image, gateway_port, allow_hosts, allow_registries, workspace_volume, sandbox_name)", key)
+	}
+}
+
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+"-*.tmp")
+	if err != nil {
+		return fmt.Errorf("create temp file for %s: %w", path, err)
+	}
+	tmpName := tmp.Name()
+	defer func() {
+		if tmpName != "" {
+			_ = os.Remove(tmpName)
+		}
+	}()
+
+	if err := tmp.Chmod(perm); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("chmod temp file for %s: %w", path, err)
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("write temp file for %s: %w", path, err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("close temp file for %s: %w", path, err)
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return fmt.Errorf("rename temp file to %s: %w", path, err)
+	}
+	tmpName = ""
+	return nil
+}

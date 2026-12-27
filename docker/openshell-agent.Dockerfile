@@ -1,0 +1,103 @@
+# Local OpenShell agent sandbox image for `dotdev openshell`.
+#
+# Built locally via `just openshell-build-image` so proprietary/third-party agent CLIs
+# are never redistributed and no secrets are baked into layers.
+#
+# Optional agent CLI installation (disabled by default so the image builds cleanly
+# offline). Pass INSTALL_*=1 together with the exact local install command to install
+# each CLI into /usr/local/bin during the root build stage, for example:
+#
+#   just openshell-build-image \
+#     --build-arg INSTALL_COPILOT=1 \
+#     --build-arg COPILOT_INSTALL_CMD='curl -fsSL <copilot-install-url> | sh' \
+#     --build-arg INSTALL_OPENCODE=1 \
+#     --build-arg OPENCODE_INSTALL_CMD='curl -fsSL <opencode-install-url> | bash' \
+#     --build-arg INSTALL_AGY=1 \
+#     --build-arg AGY_INSTALL_CMD='curl -fsSL <agy-install-url> | sh'
+#
+# Override the base image or target platform if needed:
+#
+#   just openshell-build-image --platform linux/arm64 --build-arg BASE_IMAGE=ubuntu:26.04
+
+ARG BASE_IMAGE=ubuntu:26.04
+FROM ${BASE_IMAGE}
+
+ENV DEBIAN_FRONTEND=noninteractive
+ENV PATH="/home/agent/.local/bin:/usr/local/bin:${PATH}"
+
+# Install baseline runtime tooling (explicitly omitting sudo).
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        bash \
+        ca-certificates \
+        curl \
+        git \
+        jq \
+        openssh-client \
+        ripgrep \
+    && rm -rf /var/lib/apt/lists/*
+
+# Create unprivileged runtime user `agent` (UID 1000 / GID 1000).
+# Ubuntu base images may pre-allocate UID/GID 1000 to `ubuntu`; reclaim it if present
+# so `agent` consistently gets 1000:1000 across base image overrides.
+RUN if id -u 1000 >/dev/null 2>&1; then \
+        existing_user="$(getent passwd 1000 | cut -d: -f1)"; \
+        if [ "${existing_user}" != "agent" ]; then \
+            userdel -r "${existing_user}" >/dev/null 2>&1 || userdel "${existing_user}"; \
+        fi; \
+    fi \
+    && if getent group 1000 >/dev/null 2>&1; then \
+        existing_group="$(getent group 1000 | cut -d: -f1)"; \
+        if [ "${existing_group}" != "agent" ]; then \
+            groupdel "${existing_group}"; \
+        fi; \
+    fi \
+    && if ! getent group agent >/dev/null 2>&1; then \
+        groupadd -g 1000 agent; \
+    fi \
+    && if ! id -u agent >/dev/null 2>&1; then \
+        useradd -m -d /home/agent -s /bin/bash -u 1000 -g 1000 agent; \
+    fi \
+    && mkdir -p /workspace /home/agent/.cache /home/agent/.local/bin /home/agent/.config \
+    && chown -R agent:agent /workspace /home/agent
+
+# Optional agent CLI build args. Fail loudly only when INSTALL_*=1 is requested
+# without a command or when the supplied command exits non-zero.
+ARG INSTALL_COPILOT=0
+ARG COPILOT_INSTALL_CMD=""
+ARG INSTALL_OPENCODE=0
+ARG OPENCODE_INSTALL_CMD=""
+ARG INSTALL_AGY=0
+ARG AGY_INSTALL_CMD=""
+
+RUN set -eu; \
+    if [ "${INSTALL_COPILOT}" = "1" ]; then \
+        if [ -z "${COPILOT_INSTALL_CMD}" ]; then \
+            echo "ERROR: INSTALL_COPILOT=1 requires COPILOT_INSTALL_CMD to be set." >&2; \
+            exit 1; \
+        fi; \
+        echo "Installing GitHub Copilot CLI into /usr/local/bin..." >&2; \
+        bash -euo pipefail -c "${COPILOT_INSTALL_CMD}"; \
+    fi; \
+    if [ "${INSTALL_OPENCODE}" = "1" ]; then \
+        if [ -z "${OPENCODE_INSTALL_CMD}" ]; then \
+            echo "ERROR: INSTALL_OPENCODE=1 requires OPENCODE_INSTALL_CMD to be set." >&2; \
+            exit 1; \
+        fi; \
+        echo "Installing OpenCode CLI into /usr/local/bin..." >&2; \
+        bash -euo pipefail -c "${OPENCODE_INSTALL_CMD}"; \
+    fi; \
+    if [ "${INSTALL_AGY}" = "1" ]; then \
+        if [ -z "${AGY_INSTALL_CMD}" ]; then \
+            echo "ERROR: INSTALL_AGY=1 requires AGY_INSTALL_CMD to be set." >&2; \
+            exit 1; \
+        fi; \
+        echo "Installing Antigravity CLI (agy) into /usr/local/bin..." >&2; \
+        bash -euo pipefail -c "${AGY_INSTALL_CMD}"; \
+    fi
+
+# Drop privileges for runtime execution inside OpenShell.
+USER agent
+WORKDIR /workspace
+
+CMD ["sleep", "infinity"]

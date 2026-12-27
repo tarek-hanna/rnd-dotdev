@@ -1,0 +1,281 @@
+package openshell
+
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"gopkg.in/yaml.v3"
+)
+
+func TestDefaultConfig(t *testing.T) {
+	cfg := DefaultConfig()
+	if cfg.SandboxName != DefaultSandboxName {
+		t.Fatalf("SandboxName = %q, want %q", cfg.SandboxName, DefaultSandboxName)
+	}
+	if cfg.Image != DefaultImageTag {
+		t.Fatalf("Image = %q, want %q", cfg.Image, DefaultImageTag)
+	}
+	if cfg.GatewayPort != DefaultGatewayPort {
+		t.Fatalf("GatewayPort = %d, want %d", cfg.GatewayPort, DefaultGatewayPort)
+	}
+	if cfg.WorkspaceVolume != DefaultWorkspaceVolume {
+		t.Fatalf("WorkspaceVolume = %q, want %q", cfg.WorkspaceVolume, DefaultWorkspaceVolume)
+	}
+	if cfg.AllowRegistries {
+		t.Fatal("AllowRegistries should default to false")
+	}
+	if cfg.Creds == nil {
+		t.Fatal("Creds map should be initialized")
+	}
+
+	wantHosts := []string{
+		"github.com",
+		"api.github.com",
+		"api.githubcopilot.com",
+		"copilot-proxy.githubusercontent.com",
+		"openrouter.ai",
+		"generativelanguage.googleapis.com",
+	}
+	if !reflect.DeepEqual(cfg.AllowHosts, wantHosts) {
+		t.Fatalf("AllowHosts = %v, want %v", cfg.AllowHosts, wantHosts)
+	}
+}
+
+func TestLoadSaveConfigRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+
+	// Missing config.json returns DefaultConfig.
+	missingCfg, err := LoadConfigFrom(dir)
+	if err != nil {
+		t.Fatalf("LoadConfigFrom missing dir failed: %v", err)
+	}
+	if missingCfg.SandboxName != DefaultSandboxName {
+		t.Fatalf("expected default SandboxName, got %q", missingCfg.SandboxName)
+	}
+
+	// Save and reload.
+	cfg := DefaultConfig()
+	cfg.GatewayPort = 9090
+	cfg.AllowRegistries = true
+	cfg.Creds["OPENROUTER_API_KEY"] = CredMeta{
+		Name:       "OPENROUTER_API_KEY",
+		AllowHosts: []string{"openrouter.ai"},
+		UpdatedAt:  time.Now().UTC().Truncate(time.Second),
+	}
+
+	subDir := filepath.Join(dir, "openshell")
+	if err := cfg.SaveTo(subDir); err != nil {
+		t.Fatalf("SaveTo failed: %v", err)
+	}
+
+	dirInfo, err := os.Stat(subDir)
+	if err != nil {
+		t.Fatalf("stat config dir: %v", err)
+	}
+	if perm := dirInfo.Mode().Perm(); perm != 0o700 {
+		t.Fatalf("config dir perm = %o, want 0700", perm)
+	}
+
+	fileInfo, err := os.Stat(filepath.Join(subDir, "config.json"))
+	if err != nil {
+		t.Fatalf("stat config.json: %v", err)
+	}
+	if perm := fileInfo.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("config.json perm = %o, want 0600", perm)
+	}
+
+	loaded, err := LoadConfigFrom(subDir)
+	if err != nil {
+		t.Fatalf("LoadConfigFrom failed: %v", err)
+	}
+	if loaded.GatewayPort != 9090 {
+		t.Fatalf("GatewayPort = %d, want 9090", loaded.GatewayPort)
+	}
+	if !loaded.AllowRegistries {
+		t.Fatal("AllowRegistries = false, want true")
+	}
+	if _, ok := loaded.Creds["OPENROUTER_API_KEY"]; !ok {
+		t.Fatal("expected OPENROUTER_API_KEY metadata to persist")
+	}
+	if loaded.UpdatedAt.IsZero() {
+		t.Fatal("expected UpdatedAt to be set on save")
+	}
+}
+
+func TestEffectiveAllowHosts(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.AllowHosts = []string{"github.com", "API.GITHUB.COM", "github.com"}
+	cfg.Creds["CUSTOM_KEY"] = CredMeta{
+		Name:       "CUSTOM_KEY",
+		AllowHosts: []string{"api.example.com", "github.com"},
+	}
+
+	got := cfg.EffectiveAllowHosts()
+	want := []string{"api.example.com", "api.github.com", "github.com"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("EffectiveAllowHosts (no registries) = %v, want %v", got, want)
+	}
+
+	cfg.AllowRegistries = true
+	gotWithReg := cfg.EffectiveAllowHosts()
+	for _, reg := range registryAllowHosts {
+		found := false
+		for _, h := range gotWithReg {
+			if h == reg {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("expected registry host %q in %v", reg, gotWithReg)
+		}
+	}
+}
+
+func TestGenerateYAMLAndTOML(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.GatewayPort = 18080
+	cfg.AllowRegistries = true
+	cfg.Creds["OPENROUTER_API_KEY"] = CredMeta{
+		Name:       "OPENROUTER_API_KEY",
+		AllowHosts: []string{"openrouter.ai"},
+	}
+
+	compose := GenerateComposeYAML(cfg)
+	var composeParsed map[string]any
+	if err := yaml.Unmarshal([]byte(compose), &composeParsed); err != nil {
+		t.Fatalf("compose YAML invalid: %v\n%s", err, compose)
+	}
+	if !strings.Contains(compose, "127.0.0.1:18080:8080") {
+		t.Fatalf("compose YAML missing loopback port binding:\n%s", compose)
+	}
+	if !strings.Contains(compose, "/var/run/docker.sock:/var/run/docker.sock") {
+		t.Fatalf("compose YAML missing docker socket mount:\n%s", compose)
+	}
+	if !strings.Contains(compose, "./gateway.toml:/etc/openshell/gateway.toml:ro") {
+		t.Fatalf("compose YAML missing gateway.toml mount:\n%s", compose)
+	}
+
+	toml := GenerateGatewayTOML(cfg)
+	if !strings.Contains(toml, "[openshell]\nversion = 2") {
+		t.Fatalf("gateway.toml missing [openshell] version = 2:\n%s", toml)
+	}
+	if !strings.Contains(toml, `[openshell.gateway]`) {
+		t.Fatalf("gateway.toml missing [openshell.gateway]:\n%s", toml)
+	}
+	if !strings.Contains(toml, `compute_drivers = ["docker"]`) {
+		t.Fatalf("gateway.toml missing docker compute_drivers:\n%s", toml)
+	}
+	if !strings.Contains(toml, `[openshell.driver.docker]`) || !strings.Contains(toml, `socket_path = "unix://`) {
+		t.Fatalf("gateway.toml missing [openshell.driver.docker] socket_path:\n%s", toml)
+	}
+
+	policy := GeneratePolicyYAML(cfg)
+	var policyParsed map[string]any
+	if err := yaml.Unmarshal([]byte(policy), &policyParsed); err != nil {
+		t.Fatalf("policy YAML invalid: %v\n%s", err, policy)
+	}
+	for _, want := range []string{
+		"filesystem_policy:",
+		"landlock:",
+		"network_policies:",
+		"openrouter.ai",
+		"registry.npmjs.org",
+		"/workspace",
+		"/home/agent/.cache",
+		"/home/agent/.local",
+		`run_as_user: "1000"`,
+	} {
+		if !strings.Contains(policy, want) {
+			t.Fatalf("policy YAML missing %q:\n%s", want, policy)
+		}
+	}
+}
+
+func TestWriteBootstrapFilesTo(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "bootstrap")
+	cfg := DefaultConfig()
+	if err := WriteBootstrapFilesTo(dir, cfg); err != nil {
+		t.Fatalf("WriteBootstrapFilesTo failed: %v", err)
+	}
+
+	for _, name := range []string{"config.json", "docker-compose.yml", "gateway.toml", "policy.yaml"} {
+		info, err := os.Stat(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatalf("expected %s to exist: %v", name, err)
+		}
+		if perm := info.Mode().Perm(); perm != 0o600 {
+			t.Fatalf("%s perm = %o, want 0600", name, perm)
+		}
+	}
+}
+
+func TestGetSetValue(t *testing.T) {
+	cfg := DefaultConfig()
+
+	if err := cfg.SetValue("gateway_port", "9001"); err != nil {
+		t.Fatalf("SetValue gateway_port: %v", err)
+	}
+	if v, err := cfg.GetValue("gateway_port"); err != nil || v != "9001" {
+		t.Fatalf("GetValue gateway_port = (%q, %v), want (9001, nil)", v, err)
+	}
+
+	if err := cfg.SetValue("allow_registries", "true"); err != nil {
+		t.Fatalf("SetValue allow_registries: %v", err)
+	}
+	if v, err := cfg.GetValue("allow_registries"); err != nil || v != "true" {
+		t.Fatalf("GetValue allow_registries = (%q, %v), want (true, nil)", v, err)
+	}
+
+	if err := cfg.SetValue("allow_hosts", "API.Example.COM, github.com, api.example.com"); err != nil {
+		t.Fatalf("SetValue allow_hosts: %v", err)
+	}
+	if v, err := cfg.GetValue("allow_hosts"); err != nil || v != "api.example.com,github.com" {
+		t.Fatalf("GetValue allow_hosts = (%q, %v), want (api.example.com,github.com, nil)", v, err)
+	}
+
+	if err := cfg.SetValue("image", "dotdev/custom:v2"); err != nil {
+		t.Fatalf("SetValue image: %v", err)
+	}
+	if v, err := cfg.GetValue("image"); err != nil || v != "dotdev/custom:v2" {
+		t.Fatalf("GetValue image = (%q, %v), want (dotdev/custom:v2, nil)", v, err)
+	}
+
+	if err := cfg.SetValue("workspace_volume", "custom-vol"); err != nil {
+		t.Fatalf("SetValue workspace_volume: %v", err)
+	}
+	if err := cfg.SetValue("sandbox_name", "custom-sandbox"); err != nil {
+		t.Fatalf("SetValue sandbox_name: %v", err)
+	}
+
+	invalidCases := []struct {
+		key string
+		val string
+	}{
+		{"gateway_port", "0"},
+		{"gateway_port", "65536"},
+		{"gateway_port", "abc"},
+		{"allow_registries", "maybe"},
+		{"allow_hosts", "https://example.com"},
+		{"allow_hosts", "example.com/path"},
+		{"image", "bad image"},
+		{"image", "bad\nimage"},
+		{"image", ""},
+		{"workspace_volume", ""},
+		{"sandbox_name", "has space"},
+		{"unknown_key", "val"},
+	}
+	for _, tc := range invalidCases {
+		if err := cfg.SetValue(tc.key, tc.val); err == nil {
+			t.Errorf("SetValue(%q, %q) expected error, got nil", tc.key, tc.val)
+		}
+	}
+
+	if _, err := cfg.GetValue("unknown_key"); err == nil {
+		t.Error("GetValue(unknown_key) expected error, got nil")
+	}
+}
