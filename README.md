@@ -13,6 +13,16 @@ For architecture, wiring diagram, and design decisions, see [DESIGN.md](./DESIGN
 
 ## Install
 
+### Quick install (recommended)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/tarek-hanna/rnd-dotdev/main/install.sh | sh
+```
+
+Installs to `~/.local/bin/dotdev` (override with `INSTALL_DIR` or pin a release with `DOTDEV_VERSION=<tag>`).
+
+### Build from source
+
 ```bash
 just install
 ```
