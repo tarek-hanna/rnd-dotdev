@@ -1,0 +1,60 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  check:
+    uses: ./.github/workflows/check.yml
+
+  release:
+    name: Build and release binaries
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Compute version from git hash
+        id: version
+        run: |
+          SHORT_SHA="$(git rev-parse --short HEAD)"
+          echo "sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "tag=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+
+      - name: Build release binaries
+        env:
+          VERSION: ${{ steps.version.outputs.sha }}
+        run: |
+          mkdir -p dist
+          BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          LDFLAGS="-X dotdev/internal/version.Version=${VERSION} -X dotdev/internal/version.Commit=${VERSION} -X dotdev/internal/version.BuildDate=${BUILD_DATE}"
+          GOOS=darwin GOARCH=arm64 go build -ldflags "${LDFLAGS}" -o dist/dotdev-darwin-arm64 ./cmd/dotdev
+          GOOS=darwin GOARCH=amd64 go build -ldflags "${LDFLAGS}" -o dist/dotdev-darwin-amd64 ./cmd/dotdev
+          GOOS=linux GOARCH=amd64 go build -ldflags "${LDFLAGS}" -o dist/dotdev-linux-amd64 ./cmd/dotdev
+          (cd dist && sha256sum dotdev-* > checksums.txt)
+
+      - name: Create GitHub Release and tag
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: dotdev ${{ steps.version.outputs.tag }}
+          generate_release_notes: true
+          files: |
+            dist/dotdev-darwin-arm64
+            dist/dotdev-darwin-amd64
+            dist/dotdev-linux-amd64
+            dist/checksums.txt
