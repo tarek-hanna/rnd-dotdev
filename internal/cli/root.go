@@ -97,6 +97,7 @@ container mounted at /workspace and tracked in .dotdev.lock and
 		newShellCmd(),
 		newDeleteCmd(),
 		newLsCmd(),
+		newOpenshellCmd(),
 	)
 
 	return root
