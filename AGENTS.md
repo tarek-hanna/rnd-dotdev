@@ -20,7 +20,7 @@ This guide captures the architecture, design decisions, conventions, build/test 
    - Runs **unprivileged (`agent`, UID/GID `1000`, no `sudo`)** at runtime with Landlock + `seccomp` + default-deny outbound allowlist (`policy.yaml`).
    - Credentials are **never** stored as raw values in `.env`, `.dotdev.yml`, `state.json`, `config.json`, `policy.yaml`, or CLI argv (`creds set` uses hidden prompt, `--from-env`, or `--stdin` only).
 
-Specs live in [`specs/`](./specs/):
+Before making architectural or cross-cutting changes, read [`DESIGN.md`](./DESIGN.md) (wiring diagram and key design decisions) and the relevant spec under [`specs/`](./specs/):
 - [`specs/SPEC.md`](./specs/SPEC.md) — Phase 1 lifecycle, resolution rules, labeling, exit codes.
 - [`specs/SPEC-V2.md`](./specs/SPEC-V2.md) — landscape comparison of isolation/reproducibility options.
 - [`specs/SPEC-OPENSHELL.md`](./specs/SPEC-OPENSHELL.md) — singleton OpenShell sandbox design.
@@ -41,6 +41,7 @@ internal/
   state/                       ~/.config/dotdev/state.json atomic JSON registry
   version/                     ldflags build metadata
 specs/                         Design specs (SPEC.md, SPEC-V2.md, SPEC-OPENSHELL.md)
+DESIGN.md                      Architecture, Mermaid wiring diagram, key design decisions
 Justfile                       Standard dev recipes
 ```
 
@@ -95,5 +96,5 @@ dotdev completion fish > ~/.config/fish/completions/dotdev.fish
 1. Update code and matching unit tests.
 2. Run `just fmt && just lint && just build && go test ./...`.
 3. If `GeneratePolicyYAML` changed, validate offline with `openshell policy lint`.
-4. If CLI UX, flags, or architecture changed, update `README.md` and the relevant doc under `specs/`.
+4. If CLI UX, flags, or architecture changed, update `README.md`, `DESIGN.md`, and the relevant doc under `specs/`.
 5. Run `just install` if the user wants the updated binary in `~/.local/bin/dotdev`.
