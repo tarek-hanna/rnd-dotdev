@@ -3,7 +3,6 @@ package cli
 import (
 	"context"
 	"fmt"
-	"io"
 	"os"
 	"strings"
 	"text/tabwriter"
@@ -12,7 +11,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"dotdev/internal/docker"
-	"dotdev/internal/openshell"
 	"dotdev/internal/state"
 )
 
@@ -31,7 +29,6 @@ func newLsCmd() *cobra.Command {
 			entries := reg.List()
 			if len(entries) == 0 {
 				fmt.Fprintln(cmd.OutOrStdout(), "No dotdev containers found. Run `dotdev init` in a directory to get started.")
-				printOpenshellFooter(cmd.OutOrStdout())
 				return nil
 			}
 
@@ -105,24 +102,7 @@ func newLsCmd() *cobra.Command {
 				}
 				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", e.Name, id, status, image, ports, path)
 			}
-			if err := tw.Flush(); err != nil {
-				return err
-			}
-			printOpenshellFooter(cmd.OutOrStdout())
-			return nil
+			return tw.Flush()
 		},
 	}
-}
-
-func printOpenshellFooter(w io.Writer) {
-	if !openshell.Exists() {
-		return
-	}
-	cfg, err := openshell.LoadConfig()
-	if err != nil {
-		return
-	}
-	cfgPath, _ := openshell.ConfigPath()
-	fmt.Fprintf(w, "\nOpenShell singleton: %s (image: %s, config: %s) — run `dotdev openshell status` for live health.\n",
-		cfg.SandboxName, cfg.Image, cfgPath)
 }

@@ -501,11 +501,47 @@ func newOpenshellConfigCmd() *cobra.Command {
 	}
 
 	cmd.AddCommand(
+		newOpenshellConfigShowCmd(),
 		newOpenshellConfigGetCmd(),
 		newOpenshellConfigSetCmd(),
 	)
 
 	return cmd
+}
+
+func newOpenshellConfigShowCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "show",
+		Short: "Show all OpenShell configuration keys and current values",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cfg, err := loadOpenshellConfig()
+			if err != nil {
+				return fmt.Errorf("load OpenShell config: %w", err)
+			}
+			keys := []string{
+				"sandbox_name",
+				"image",
+				"gateway_port",
+				"workspace_volume",
+				"allow_registries",
+				"allow_hosts",
+			}
+			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+			fmt.Fprintln(tw, "KEY\tVALUE")
+			for _, k := range keys {
+				val, err := cfg.GetValue(k)
+				if err != nil {
+					return err
+				}
+				if val == "" {
+					val = "-"
+				}
+				fmt.Fprintf(tw, "%s\t%s\n", k, val)
+			}
+			return tw.Flush()
+		},
+	}
 }
 
 func newOpenshellConfigGetCmd() *cobra.Command {

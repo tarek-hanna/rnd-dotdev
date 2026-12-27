@@ -1,0 +1,73 @@
+name: Repository Ruleset
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/rulesets.json
+      - .github/workflows/ruleset.yml
+      - .github/CODEOWNERS
+  push:
+    branches: [main]
+    paths:
+      - .github/rulesets.json
+      - .github/workflows/ruleset.yml
+  workflow_dispatch:
+
+jobs:
+  guard:
+    name: Guard ruleset changes
+    if: github.repository == 'tarek-hanna/rnd-dotdev'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate rulesets.json
+        run: jq -e 'type == "array" and length > 0' .github/rulesets.json >/dev/null
+
+      - name: Enforce owner-only edits on pull requests
+        if: github.event_name == 'pull_request'
+        env:
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          ALLOWED_OWNER: tarek-hanna
+        run: |
+          if [ "${PR_AUTHOR}" != "${ALLOWED_OWNER}" ]; then
+            echo "::error::Only @${ALLOWED_OWNER} is allowed to modify repository policy files (.github/rulesets.json, .github/workflows/ruleset.yml, .github/CODEOWNERS)."
+            exit 1
+          fi
+          echo "Authorized policy change by @${PR_AUTHOR}."
+
+  apply:
+    name: Apply repository rulesets
+    needs: guard
+    if: github.repository == 'tarek-hanna/rnd-dotdev' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Apply rulesets via gh api
+        env:
+          GH_TOKEN: ${{ secrets.RULESET_ADMIN_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          if [ -z "${GH_TOKEN}" ]; then
+            echo "::error::Missing secret RULESET_ADMIN_TOKEN. Create a fine-grained PAT scoped to ${REPO} with 'Administration: Read and write' and add it as a repository secret."
+            exit 1
+          fi
+
+          EXISTING_JSON="$(gh api "repos/${REPO}/rulesets")"
+
+          jq -c '.[]' .github/rulesets.json | while IFS= read -r RULESET; do
+            RULESET_NAME="$(printf '%s' "${RULESET}" | jq -r '.name')"
+            EXISTING_ID="$(printf '%s' "${EXISTING_JSON}" | jq -r --arg name "${RULESET_NAME}" '.[] | select(.name == $name) | .id' | head -n 1)"
+
+            if [ -n "${EXISTING_ID}" ]; then
+              echo "Updating existing ruleset '${RULESET_NAME}' (id: ${EXISTING_ID})..."
+              printf '%s' "${RULESET}" | gh api --method PUT "repos/${REPO}/rulesets/${EXISTING_ID}" --input -
+            else
+              echo "Creating ruleset '${RULESET_NAME}'..."
+              printf '%s' "${RULESET}" | gh api --method POST "repos/${REPO}/rulesets" --input -
+            fi
+          done

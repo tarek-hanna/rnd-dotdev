@@ -8,11 +8,13 @@ permissions:
 
 jobs:
   check:
+    if: github.repository == 'tarek-hanna/rnd-dotdev'
     uses: ./.github/workflows/check.yml
 
   release:
     name: Build and release binaries
     needs: check
+    if: github.repository == 'tarek-hanna/rnd-dotdev'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository

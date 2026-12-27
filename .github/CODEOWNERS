@@ -1,1 +1,7 @@
-* @tarek-hanna
+# Default owners for everything in this repository.
+* @tarek-hanna tarek.nabil.kamal@gmail.com
+
+# Policy-as-code files: strictly owned by @tarek-hanna.
+/.github/CODEOWNERS @tarek-hanna
+/.github/rulesets.json @tarek-hanna
+/.github/workflows/ruleset.yml @tarek-hanna

@@ -121,13 +121,13 @@ To avoid leaking secrets in shell history (`fish_history` / `zsh_history`) or `p
 | `dotdev openshell shell` | Attach an interactive TTY shell into the singleton `dotdev-openshell` sandbox (lands in `/workspace`). Auto-starts the singleton if stopped. |
 | `dotdev openshell exec [-w\|--workdir <path>] [--no-tty] [--] <cmd> [args...]` | Run a command or interactive harness CLI directly from the host terminal inside the singleton sandbox (e.g. `dotdev openshell exec -- copilot`, `dotdev openshell exec -- opencode`, `dotdev openshell exec -w /workspace/my-app -- agy`). Auto-starts the singleton if stopped, defaults workdir to `/workspace`, auto-attaches an interactive TTY when stdin is a terminal (disable with `--no-tty` for pipes/scripts), forwards `TERM` + resize signals, and propagates the exit code. |
 | `dotdev openshell creds set\|list\|remove` | Manage provider credentials safely (Section 6). |
-| `dotdev openshell config get <key>` / `set <key> <val>` | Read/update non-secret settings (`image`, `gateway_port`, `allow_hosts`, `allow_registries`, `workspace_volume`) in `config.json` / `policy.yaml`. |
+| `dotdev openshell config show` / `get <key>` / `set <key> <val>` | Show all config keys and current values, or read/update non-secret settings (`image`, `gateway_port`, `allow_hosts`, `allow_registries`, `workspace_volume`, `sandbox_name`) in `config.json` / `policy.yaml`. |
 | `dotdev openshell stop` | Stop the singleton sandbox (gateway stays up). |
 | `dotdev openshell down` | Stop and remove the singleton sandbox and gateway Compose stack (preserves `dotdev-openshell-workspace` volume unless `--volumes` is passed). |
 | `dotdev openshell rebuild` | Stop/remove singleton sandbox and recreate it from the latest locally built `dotdev/openshell-agent:latest` and current `policy.yaml` (preserves `/workspace` volume and credentials). |
 
 ### Integration with Existing Commands
-- `dotdev list,ls` remains focused on Phase 1 containers (or optionally prints a 1-line footer/row for `dotdev-openshell` with `BACKEND=openshell` when initialized).
+- `dotdev list,ls` stays strictly focused on Phase 1 containers (no OpenShell footer); use `dotdev openshell status` for OpenShell health.
 - Zero breaking changes to any Phase 1 command (`init`, `start`, `stop`, `restart`, `rebuild`, `exec`, `shell`, `delete`).
 
 ---

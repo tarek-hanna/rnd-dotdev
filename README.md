@@ -71,7 +71,7 @@ dotdev openshell exec -- opencode   # run a harness CLI from your host terminal
 dotdev openshell shell              # open an interactive shell in /workspace
 ```
 
-Other OpenShell commands: `creds list|remove`, `config get|set`, `stop`, `down [--volumes]`, `rebuild`.
+Other OpenShell commands: `creds list|remove`, `config show|get|set`, `stop`, `down [--volumes]`, `rebuild`.
 
 ## Development (`Justfile`)
 
