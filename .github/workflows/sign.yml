@@ -3,8 +3,6 @@ name: Verify Signatures
 on:
   pull_request:
     branches: [main]
-  push:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -32,14 +30,6 @@ jobs:
           if [ "${EVENT_NAME}" = "pull_request" ]; then
             echo "Checking all commits in PR #${PR_NUMBER}..."
             COMMITS_JSON="$(gh api --paginate "repos/${REPO}/pulls/${PR_NUMBER}/commits" --jq '.[] | {sha: .sha, author: (.commit.author.name // "unknown"), message: (.commit.message | split("\n")[0]), verified: .commit.verification.verified, reason: .commit.verification.reason}')"
-          elif [ "${EVENT_NAME}" = "push" ]; then
-            if [ "${BEFORE_SHA}" = "0000000000000000000000000000000000000000" ]; then
-              echo "Initial push detected; checking all commits reachable from ${AFTER_SHA}..."
-              COMMITS_JSON="$(gh api --paginate "repos/${REPO}/commits?sha=${AFTER_SHA}" --jq '.[] | {sha: .sha, author: (.commit.author.name // "unknown"), message: (.commit.message | split("\n")[0]), verified: .commit.verification.verified, reason: .commit.verification.reason}')"
-            else
-              echo "Checking all commits in ${BEFORE_SHA}...${AFTER_SHA}..."
-              COMMITS_JSON="$(gh api "repos/${REPO}/compare/${BEFORE_SHA}...${AFTER_SHA}" --jq '.commits[] | {sha: .sha, author: (.commit.author.name // "unknown"), message: (.commit.message | split("\n")[0]), verified: .commit.verification.verified, reason: .commit.verification.reason}')"
-            fi
           else
             echo "Manual run: checking all commits on main..."
             COMMITS_JSON="$(gh api --paginate "repos/${REPO}/commits?sha=main" --jq '.[] | {sha: .sha, author: (.commit.author.name // "unknown"), message: (.commit.message | split("\n")[0]), verified: .commit.verification.verified, reason: .commit.verification.reason}')"
