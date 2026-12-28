@@ -39,6 +39,7 @@ var defaultAllowHosts = []string{
 	"registry.npmjs.org",
 	"antigravity.google",
 	"antigravity-cli-auto-updater-974169037036.us-central1.run.app",
+	"storage.googleapis.com",
 	"generativelanguage.googleapis.com",
 	"oauth2.googleapis.com",
 	"play.googleapis.com",

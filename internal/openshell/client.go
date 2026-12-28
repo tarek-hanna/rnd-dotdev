@@ -573,7 +573,9 @@ const provisionAgentCLIsScript = `set -euo pipefail
 export HOME=/home/agent
 export PATH="/home/agent/.opencode/bin:/home/agent/.local/bin:/usr/local/bin:${PATH}"
 if ! command -v opencode >/dev/null 2>&1; then
-  curl -fsSL https://opencode.ai/v2/install | bash
+  # Rewrite percent-encoded %2f to / because OpenShell's L7 REST proxy drops TLS
+  # connections containing %2f in npmjs URL paths (e.g., @opencode-ai%2fcli-*).
+  curl -fsSL https://opencode.ai/v2/install | sed 's/%2f/\//g' | bash
 fi
 if ! command -v agy >/dev/null 2>&1; then
   curl -fsSL https://antigravity.google/cli/install.sh | bash
