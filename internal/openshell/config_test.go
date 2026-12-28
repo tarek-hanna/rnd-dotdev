@@ -38,6 +38,8 @@ func TestDefaultConfig(t *testing.T) {
 		"api.githubcopilot.com",
 		"copilot-proxy.githubusercontent.com",
 		"openrouter.ai",
+		"opencode.ai",
+		"models.opencode.ai",
 		"generativelanguage.googleapis.com",
 		"oauth2.googleapis.com",
 		"play.googleapis.com",

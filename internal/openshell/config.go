@@ -30,6 +30,8 @@ var defaultAllowHosts = []string{
 	"api.githubcopilot.com",
 	"copilot-proxy.githubusercontent.com",
 	"openrouter.ai",
+	"opencode.ai",
+	"models.opencode.ai",
 	"generativelanguage.googleapis.com",
 	"oauth2.googleapis.com",
 	"play.googleapis.com",
@@ -333,6 +335,7 @@ func GeneratePolicyYAML(c *Config) string {
 			"binaries": []map[string]string{
 				{"path": "/usr/bin/curl"},
 				{"path": "/usr/bin/git"},
+				{"path": "/usr/bin/gh"},
 				{"path": homeDir + "/.opencode/bin/opencode"},
 				{"path": homeDir + "/.local/bin/agy"},
 			},
@@ -361,6 +364,8 @@ func GeneratePolicyYAML(c *Config) string {
 				homeDir + "/.local",
 				homeDir + "/.opencode",
 				homeDir + "/.config",
+				homeDir + "/.gemini",
+				homeDir + "/.copilot",
 			},
 		},
 		"landlock": map[string]any{

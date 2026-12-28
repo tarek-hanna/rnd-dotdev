@@ -26,11 +26,13 @@ ENV DEBIAN_FRONTEND=noninteractive
 ENV PATH="/home/agent/.opencode/bin:/home/agent/.local/bin:/usr/local/bin:${PATH}"
 
 # Install baseline runtime tooling (explicitly omitting sudo).
+# NOTE: Whenever you add or remove tools here, keep docker/AGENT_CONTEXT.md in sync.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         bash \
         ca-certificates \
         curl \
+        gh \
         git \
         jq \
         openssh-client \
@@ -58,8 +60,36 @@ RUN if id -u 1000 >/dev/null 2>&1; then \
     && if ! id -u agent >/dev/null 2>&1; then \
         useradd -m -d /home/agent -s /bin/bash -u 1000 -g 1000 agent; \
     fi \
-    && mkdir -p /workspace /home/agent/.cache /home/agent/.local/bin /home/agent/.config \
+    && mkdir -p \
+        /workspace \
+        /home/agent/.cache \
+        /home/agent/.local/bin \
+        /home/agent/.config/opencode \
+        /home/agent/.gemini \
+        /home/agent/.copilot \
     && chown -R agent:agent /workspace /home/agent
+
+# Bake canonical sandbox context into /etc/dotdev (read-only at runtime via Landlock)
+# and symlink it into each agent CLI's global instructions path.
+# NOTE: Keep docker/AGENT_CONTEXT.md in sync with any tools added/removed in this Dockerfile.
+COPY docker/AGENT_CONTEXT.md /etc/dotdev/AGENT_CONTEXT.md
+RUN chmod 0755 /etc/dotdev \
+    && chmod 0644 /etc/dotdev/AGENT_CONTEXT.md \
+    && mkdir -p /workspace/.config/opencode /workspace/.gemini /workspace/.copilot \
+    && ln -sf /etc/dotdev/AGENT_CONTEXT.md /home/agent/.config/opencode/AGENTS.md \
+    && ln -sf /etc/dotdev/AGENT_CONTEXT.md /home/agent/.gemini/AGENTS.md \
+    && ln -sf /etc/dotdev/AGENT_CONTEXT.md /home/agent/.copilot/AGENTS.md \
+    && ln -sf /etc/dotdev/AGENT_CONTEXT.md /workspace/.config/opencode/AGENTS.md \
+    && ln -sf /etc/dotdev/AGENT_CONTEXT.md /workspace/.gemini/AGENTS.md \
+    && ln -sf /etc/dotdev/AGENT_CONTEXT.md /workspace/.copilot/AGENTS.md \
+    && chown -R agent:agent /workspace/.config /workspace/.gemini /workspace/.copilot \
+    && chown -h agent:agent \
+        /home/agent/.config/opencode/AGENTS.md \
+        /home/agent/.gemini/AGENTS.md \
+        /home/agent/.copilot/AGENTS.md \
+        /workspace/.config/opencode/AGENTS.md \
+        /workspace/.gemini/AGENTS.md \
+        /workspace/.copilot/AGENTS.md
 
 # Optional agent CLI build args. OpenCode and Antigravity CLI (agy) are enabled
 # by default and installed into the unprivileged `agent` user's home directory

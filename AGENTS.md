@@ -30,6 +30,7 @@ Before making architectural or cross-cutting changes, read [`DESIGN.md`](./DESIG
 ```text
 cmd/dotdev/main.go             Entrypoint; exits with cli.Execute() code
 docker/
+  AGENT_CONTEXT.md             Canonical runtime context symlinked into agent CLIs inside the sandbox
   openshell-agent.Dockerfile   Local ubuntu:26.04 unprivileged agent image (uid/gid 1000)
 internal/
   cli/                         Cobra commands (Phase 1 + openshell subcommand tree)
@@ -97,4 +98,5 @@ dotdev completion fish > ~/.config/fish/completions/dotdev.fish
 2. Run `just fmt && just lint && just build && go test ./...`.
 3. If `GeneratePolicyYAML` changed, validate offline with `openshell policy lint`.
 4. If CLI UX, flags, or architecture changed, update `README.md`, `DESIGN.md`, and the relevant doc under `specs/`.
-5. Run `just install` if the user wants the updated binary in `~/.local/bin/dotdev`.
+5. If `docker/openshell-agent.Dockerfile` tools, paths, or constraints changed, keep `docker/AGENT_CONTEXT.md` in sync (then rebuild with `just openshell-build-image && dotdev openshell rebuild`). Note: OpenShell sets `HOME=/workspace` at runtime, so agent CLI symlinks must exist under both `/home/agent` and `/workspace` (`.config/opencode`, `.gemini`, `.copilot`), and `/etc/dotdev` must remain `0755`.
+6. Run `just install` if the user wants the updated binary in `~/.local/bin/dotdev`.

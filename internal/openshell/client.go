@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -507,6 +508,23 @@ func (c *Client) CreateSandbox(ctx context.Context) error {
 		"--from", c.cfg.Image,
 		"--policy", policyPath,
 	}
+	// Re-attach all registered credential providers exclusively to this sandbox.
+	if len(c.cfg.Creds) > 0 {
+		seen := make(map[string]struct{}, len(c.cfg.Creds))
+		keys := make([]string, 0, len(c.cfg.Creds))
+		for k := range c.cfg.Creds {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			pName, _ := providerForKey(k)
+			if _, ok := seen[pName]; ok {
+				continue
+			}
+			seen[pName] = struct{}{}
+			args = append(args, "--provider", pName)
+		}
+	}
 	cmd := exec.CommandContext(ctx, bin, args...)
 	var out bytes.Buffer
 	cmd.Stdout = &out
@@ -651,8 +669,98 @@ func (c *Client) Shell(ctx context.Context) (int, error) {
 	return 1, fmt.Errorf("connect to openshell sandbox %s: %w", c.cfg.SandboxName, err)
 }
 
-// SetCredential registers a credential in OpenShell's credential store.
-// The secret value is passed exclusively via stdin (never as a CLI flag or argument).
+// ensureProviderProfile imports a minimal OpenShell provider profile if not already present.
+func ensureProviderProfile(ctx context.Context, bin, name, providerType, key string, allowHosts []string) error {
+	// Check if profile already exists.
+	chk := exec.CommandContext(ctx, bin, "profile", "describe", name)
+	if err := chk.Run(); err == nil {
+		return nil
+	}
+
+	var profileYAML string
+	switch providerType {
+	case "openrouter":
+		profileYAML = buildProfileYAML(name, "OpenRouter", "OpenRouter inference API", "inference", true, "api_key", []string{"OPENROUTER_API_KEY"}, []string{"openrouter.ai"})
+	case "github":
+		profileYAML = buildProfileYAML(name, "GitHub", "GitHub API and CLI authentication", "source_control", false, "token", []string{"GH_TOKEN", "GITHUB_TOKEN"}, []string{"api.github.com", "github.com"})
+	default:
+		hosts := allowHosts
+		if len(hosts) == 0 {
+			return fmt.Errorf("provider profile %q not found; pass at least one --allow-host to generate it automatically", providerType)
+		}
+		profileYAML = buildProfileYAML(name, name, "dotdev-managed provider profile for "+key, "inference", false, "token", []string{key}, hosts)
+	}
+
+	tmp, err := os.CreateTemp("", "dotdev-profile-*.yaml")
+	if err != nil {
+		return fmt.Errorf("create temp profile file for %s: %w", name, err)
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if _, err := tmp.WriteString(profileYAML); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("write temp profile file for %s: %w", name, err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("close temp profile file for %s: %w", name, err)
+	}
+
+	imp := exec.CommandContext(ctx, bin, "profile", "import", "-f", tmpName)
+	var out bytes.Buffer
+	imp.Stdout = &out
+	imp.Stderr = &out
+	if err := imp.Run(); err != nil {
+		return fmt.Errorf("import openshell provider profile %s: %w: %s", name, err, strings.TrimSpace(out.String()))
+	}
+	return nil
+}
+
+func buildProfileYAML(id, displayName, desc, category string, inference bool, credName string, envVars, hosts []string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "id: %s\n", id)
+	fmt.Fprintf(&b, "display_name: %s\n", displayName)
+	fmt.Fprintf(&b, "description: %s\n", desc)
+	fmt.Fprintf(&b, "category: %s\n", category)
+	if inference {
+		b.WriteString("inference_capable: true\n")
+	}
+	b.WriteString("credentials:\n")
+	fmt.Fprintf(&b, "  - name: %s\n", credName)
+	fmt.Fprintf(&b, "    description: %s credential\n", displayName)
+	fmt.Fprintf(&b, "    env_vars: [%s]\n", strings.Join(envVars, ", "))
+	b.WriteString("    required: true\n")
+	b.WriteString("    auth_style: bearer\n")
+	b.WriteString("    header_name: authorization\n")
+	b.WriteString("discovery:\n")
+	fmt.Fprintf(&b, "  credentials: [%s]\n", credName)
+	b.WriteString("endpoints:\n")
+	for _, h := range hosts {
+		fmt.Fprintf(&b, "  - host: %s\n", h)
+		b.WriteString("    port: 443\n")
+		b.WriteString("    protocol: rest\n")
+		b.WriteString("    access: read-write\n")
+		b.WriteString("    enforcement: enforce\n")
+	}
+	return b.String()
+}
+
+// providerForKey maps a credential env var key to an OpenShell provider name and type.
+func providerForKey(key string) (name string, providerType string) {
+	switch strings.ToUpper(strings.TrimSpace(key)) {
+	case "OPENROUTER_API_KEY":
+		return "openrouter", "openrouter"
+	case "GH_TOKEN", "GITHUB_TOKEN":
+		return "github", "github"
+	default:
+		clean := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(key), "_", "-"))
+		return clean, "generic"
+	}
+}
+
+// SetCredential registers a credential in OpenShell's gateway provider store
+// and attaches it strictly to this sandbox (never shared with other sandboxes).
+// The secret value is passed exclusively via environment variable (`--credential <KEY>`)
+// and never as a CLI flag value or written to disk.
 func (c *Client) SetCredential(ctx context.Context, key, value string, allowHosts []string) error {
 	if err := ValidateCredKey(key); err != nil {
 		return err
@@ -660,32 +768,63 @@ func (c *Client) SetCredential(ctx context.Context, key, value string, allowHost
 	if value == "" {
 		return fmt.Errorf("secret value for %s cannot be empty", key)
 	}
+	for _, h := range allowHosts {
+		if _, err := NormalizeHost(h); err != nil {
+			return fmt.Errorf("invalid allow host for %s: %w", key, err)
+		}
+	}
 	bin, err := LookPath()
 	if err != nil {
 		return err
 	}
 
-	args := []string{"creds", "set", key, "--stdin"}
-	for _, h := range allowHosts {
-		norm, err := NormalizeHost(h)
-		if err != nil {
-			return fmt.Errorf("invalid allow host for %s: %w", key, err)
-		}
-		args = append(args, "--allow-host", norm)
+	pName, pType := providerForKey(key)
+	if err := ensureProviderProfile(ctx, bin, pName, pType, key, allowHosts); err != nil {
+		return err
+	}
+	env := append(os.Environ(), key+"="+value)
+
+	runCmd := func(args ...string) (string, error) {
+		cmd := exec.CommandContext(ctx, bin, args...)
+		cmd.Env = env
+		var out bytes.Buffer
+		cmd.Stdout = &out
+		cmd.Stderr = &out
+		err := cmd.Run()
+		return strings.TrimSpace(out.String()), err
 	}
 
-	cmd := exec.CommandContext(ctx, bin, args...)
-	cmd.Stdin = strings.NewReader(value)
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &out
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("set credential %s in openshell: %w: %s", key, err, strings.TrimSpace(out.String()))
+	msg, err := runCmd("provider", "create", "--name", pName, "--type", pType, "--credential", key)
+	if err != nil {
+		lower := strings.ToLower(msg)
+		if strings.Contains(lower, "already exists") || strings.Contains(lower, "conflict") {
+			updMsg, updErr := runCmd("provider", "update", pName, "--credential", key)
+			if updErr != nil {
+				return fmt.Errorf("update openshell provider %s for %s: %w: %s", pName, key, updErr, updMsg)
+			}
+		} else {
+			return fmt.Errorf("create openshell provider %s for %s: %w: %s", pName, key, err, msg)
+		}
+	}
+
+	// Attach provider strictly to this sandbox if it exists.
+	st, inspectErr := c.InspectSandbox(ctx, c.cfg.SandboxName)
+	if inspectErr == nil && st.Exists {
+		attachCmd := exec.CommandContext(ctx, bin, "sandbox", "provider", "attach", c.cfg.SandboxName, pName)
+		var out bytes.Buffer
+		attachCmd.Stdout = &out
+		attachCmd.Stderr = &out
+		if attachErr := attachCmd.Run(); attachErr != nil {
+			attachText := strings.TrimSpace(out.String())
+			if !strings.Contains(strings.ToLower(attachText), "already attached") {
+				return fmt.Errorf("attach provider %s to sandbox %s: %w: %s", pName, c.cfg.SandboxName, attachErr, attachText)
+			}
+		}
 	}
 	return nil
 }
 
-// RemoveCredential deletes a credential from OpenShell's credential store.
+// RemoveCredential detaches the credential's provider from this sandbox and deletes it from OpenShell.
 func (c *Client) RemoveCredential(ctx context.Context, key string) error {
 	if err := ValidateCredKey(key); err != nil {
 		return err
@@ -694,12 +833,20 @@ func (c *Client) RemoveCredential(ctx context.Context, key string) error {
 	if err != nil {
 		return err
 	}
-	cmd := exec.CommandContext(ctx, bin, "creds", "remove", key)
+	pName, _ := providerForKey(key)
+
+	// Best-effort detach if sandbox exists.
+	if st, inspectErr := c.InspectSandbox(ctx, c.cfg.SandboxName); inspectErr == nil && st.Exists {
+		detachCmd := exec.CommandContext(ctx, bin, "sandbox", "provider", "detach", c.cfg.SandboxName, pName)
+		_ = detachCmd.Run()
+	}
+
+	cmd := exec.CommandContext(ctx, bin, "provider", "delete", pName)
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("remove credential %s from openshell: %w: %s", key, err, strings.TrimSpace(out.String()))
+		return fmt.Errorf("delete openshell provider %s for %s: %w: %s", pName, key, err, strings.TrimSpace(out.String()))
 	}
 	return nil
 }

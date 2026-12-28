@@ -67,6 +67,7 @@ just openshell-build-image          # build dotdev/openshell-agent:latest locall
 dotdev openshell init               # install CLI/driver if needed & create dotdev-openshell
 dotdev openshell status             # check gateway, sandbox, image & cred names
 dotdev openshell creds set OPENROUTER_API_KEY --allow-host openrouter.ai
+dotdev openshell creds set GH_TOKEN --allow-host api.github.com --allow-host github.com
 dotdev openshell agent --remote opencode  # start OpenCode background service + Tailscale HTTPS + pairing QR
 dotdev openshell agent agy                # run interactive agy CLI inside the OpenShell sandbox
 dotdev openshell remote stop opencode     # tear down Tailscale serve + forward when done
