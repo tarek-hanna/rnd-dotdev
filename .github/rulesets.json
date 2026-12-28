@@ -39,7 +39,10 @@
           "strict_required_status_checks_policy": true,
           "required_status_checks": [
             {
-              "context": "Lint, test, and build"
+              "context": "ci / Lint, test, and build"
+            },
+            {
+              "context": "Verify commit signatures"
             }
           ]
         }
