@@ -1,19 +1,10 @@
-# Local OpenShell agent sandbox image for `dotdev openshell`.
+# Base OpenShell agent sandbox image for `dotdev openshell`.
 #
-# Built locally via `just openshell-build-image` so proprietary/third-party agent CLIs
-# are never redistributed and no secrets are baked into layers.
-#
-# Optional agent CLI installation (disabled by default so the image builds cleanly
-# offline). Pass INSTALL_*=1 together with the exact local install command to install
-# each CLI into /usr/local/bin during the root build stage, for example:
-#
-#   just openshell-build-image \
-#     --build-arg INSTALL_COPILOT=1 \
-#     --build-arg COPILOT_INSTALL_CMD='curl -fsSL <copilot-install-url> | sh' \
-#     --build-arg INSTALL_OPENCODE=1 \
-#     --build-arg OPENCODE_INSTALL_CMD='curl -fsSL <opencode-install-url> | bash' \
-#     --build-arg INSTALL_AGY=1 \
-#     --build-arg AGY_INSTALL_CMD='curl -fsSL <agy-install-url> | sh'
+# Published as a multi-arch base image on GHCR by the release workflow and also
+# buildable locally via `just openshell-build-image`. Only baseline OSS tooling
+# and /etc/dotdev/AGENT_CONTEXT.md are baked into the image; third-party agent
+# CLIs (opencode, agy) are installed automatically by `dotdev` after sandbox
+# creation so they are never redistributed inside container layers.
 #
 # Override the base image or target platform if needed:
 #
@@ -91,46 +82,10 @@ RUN chmod 0755 /etc/dotdev \
         /workspace/.gemini/AGENTS.md \
         /workspace/.copilot/AGENTS.md
 
-# Optional agent CLI build args. OpenCode and Antigravity CLI (agy) are enabled
-# by default and installed into the unprivileged `agent` user's home directory
-# so they work cleanly under OpenShell with no `sudo` at runtime.
-ARG INSTALL_COPILOT=0
-ARG COPILOT_INSTALL_CMD=""
-ARG INSTALL_OPENCODE=1
-ARG OPENCODE_INSTALL_CMD="curl -fsSL https://opencode.ai/v2/install | bash"
-ARG INSTALL_AGY=1
-ARG AGY_INSTALL_CMD="curl -fsSL https://antigravity.google/cli/install.sh | bash"
-
-RUN set -eu; \
-    if [ "${INSTALL_COPILOT}" = "1" ]; then \
-        if [ -z "${COPILOT_INSTALL_CMD}" ]; then \
-            echo "ERROR: INSTALL_COPILOT=1 requires COPILOT_INSTALL_CMD to be set." >&2; \
-            exit 1; \
-        fi; \
-        echo "Installing GitHub Copilot CLI into /usr/local/bin..." >&2; \
-        bash -euo pipefail -c "${COPILOT_INSTALL_CMD}"; \
-    fi
-
 # Drop privileges for runtime execution inside OpenShell.
+# Agent CLIs (opencode, agy) are provisioned automatically by `dotdev` after
+# sandbox creation rather than baked into this image.
 USER agent
 WORKDIR /workspace
-
-RUN set -eu; \
-    if [ "${INSTALL_OPENCODE}" = "1" ]; then \
-        if [ -z "${OPENCODE_INSTALL_CMD}" ]; then \
-            echo "ERROR: INSTALL_OPENCODE=1 requires OPENCODE_INSTALL_CMD to be set." >&2; \
-            exit 1; \
-        fi; \
-        echo "Installing OpenCode CLI..." >&2; \
-        bash -euo pipefail -c "${OPENCODE_INSTALL_CMD}"; \
-    fi; \
-    if [ "${INSTALL_AGY}" = "1" ]; then \
-        if [ -z "${AGY_INSTALL_CMD}" ]; then \
-            echo "ERROR: INSTALL_AGY=1 requires AGY_INSTALL_CMD to be set." >&2; \
-            exit 1; \
-        fi; \
-        echo "Installing Antigravity CLI (agy)..." >&2; \
-        bash -euo pipefail -c "${AGY_INSTALL_CMD}"; \
-    fi
 
 CMD ["sleep", "infinity"]

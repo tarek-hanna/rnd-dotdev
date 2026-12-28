@@ -532,6 +532,47 @@ func (c *Client) CreateSandbox(ctx context.Context) error {
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("create openshell sandbox %s: %w: %s", c.cfg.SandboxName, err, strings.TrimSpace(out.String()))
 	}
+	if err := c.ProvisionAgentCLIs(ctx); err != nil {
+		return err
+	}
+	return nil
+}
+
+// Built-in, non-user-editable post-create script that installs supported agent CLIs
+// into the unprivileged agent user's home directory without sudo, staying strictly
+// within OpenShell's Landlock read_write paths and network policy allowlist.
+const provisionAgentCLIsScript = `set -euo pipefail
+export HOME=/home/agent
+export PATH="/home/agent/.opencode/bin:/home/agent/.local/bin:/usr/local/bin:${PATH}"
+if ! command -v opencode >/dev/null 2>&1; then
+  curl -fsSL https://opencode.ai/v2/install | bash
+fi
+if ! command -v agy >/dev/null 2>&1; then
+  curl -fsSL https://antigravity.google/cli/install.sh | bash
+fi`
+
+// ProvisionAgentCLIs installs supported agent CLIs inside the running sandbox
+// after creation using the built-in provisioning script.
+func (c *Client) ProvisionAgentCLIs(ctx context.Context) error {
+	bin, err := LookPath()
+	if err != nil {
+		return err
+	}
+	args := []string{
+		"sandbox", "exec",
+		"--name", c.cfg.SandboxName,
+		"--workdir", DefaultWorkspaceDir,
+		"--no-tty",
+		"--",
+		"bash", "-c", provisionAgentCLIsScript,
+	}
+	cmd := exec.CommandContext(ctx, bin, args...)
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("provision agent CLIs in sandbox %s: %w: %s", c.cfg.SandboxName, err, strings.TrimSpace(out.String()))
+	}
 	return nil
 }
 

@@ -40,6 +40,7 @@ func TestDefaultConfig(t *testing.T) {
 		"openrouter.ai",
 		"opencode.ai",
 		"models.opencode.ai",
+		"antigravity.google",
 		"generativelanguage.googleapis.com",
 		"oauth2.googleapis.com",
 		"play.googleapis.com",
