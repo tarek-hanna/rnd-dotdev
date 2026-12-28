@@ -246,6 +246,34 @@ func InstallCLI(ctx context.Context, out io.Writer) error {
 	return nil
 }
 
+// IsRemoteImage reports whether imageTag references a remote registry host
+// (for example, "ghcr.io/owner/repo:tag" or "localhost:5000/repo:tag") rather
+// than a local-only tag like "dotdev/openshell-agent:latest".
+func IsRemoteImage(imageTag string) bool {
+	ref := strings.TrimSpace(imageTag)
+	slash := strings.IndexByte(ref, '/')
+	if slash <= 0 {
+		return false
+	}
+	host := ref[:slash]
+	return host == "localhost" || strings.ContainsAny(host, ".:")
+}
+
+// PullDockerImage pulls imageTag using the Docker CLI, streaming output to out.
+func PullDockerImage(ctx context.Context, imageTag string, out io.Writer) error {
+	dockerBin, err := exec.LookPath("docker")
+	if err != nil {
+		return fmt.Errorf("docker CLI not found in PATH: %w", err)
+	}
+	cmd := exec.CommandContext(ctx, dockerBin, "pull", imageTag)
+	cmd.Stdout = out
+	cmd.Stderr = out
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("docker pull %s: %w", imageTag, err)
+	}
+	return nil
+}
+
 // CheckDockerImage checks whether imageTag exists locally in Docker.
 func CheckDockerImage(ctx context.Context, imageTag string) (bool, error) {
 	cli, err := dockerclient.NewClientWithOpts(dockerclient.FromEnv, dockerclient.WithAPIVersionNegotiation())

@@ -80,6 +80,13 @@ func checkAgentImage(ctx context.Context, image string, errOut io.Writer) error 
 		return fmt.Errorf("check local agent image %q: %w", image, err)
 	}
 	if !ok {
+		if openshell.IsRemoteImage(image) {
+			fmt.Fprintf(errOut, "Pulling agent image %s...\n", image)
+			if err := openshell.PullDockerImage(ctx, image, errOut); err != nil {
+				return fmt.Errorf("pull agent image %q: %w", image, err)
+			}
+			return nil
+		}
 		fmt.Fprintf(errOut, "Local agent image %q was not found.\n", image)
 		fmt.Fprintf(errOut, "Build it locally by running:\n  just openshell-build-image\n")
 		return &exitError{code: 1, err: fmt.Errorf("agent image %q not found locally", image)}
