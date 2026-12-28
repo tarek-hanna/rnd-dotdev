@@ -2,6 +2,11 @@ name: Release
 
 on:
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (X.Y.Z). Leave empty to auto-increment patch from the latest semver tag (starts at 0.1.0)."
+        required: false
+        type: string
 
 permissions:
   contents: write
@@ -28,20 +33,49 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Compute version from git hash
+      - name: Compute release version
         id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
+          set -euo pipefail
           SHORT_SHA="$(git rev-parse --short HEAD)"
+          RAW_INPUT="$(printf '%s' "${INPUT_VERSION}" | tr -d '[:space:]')"
+
+          if [ -n "${RAW_INPUT}" ]; then
+            if ! printf '%s' "${RAW_INPUT}" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+              echo "::error::Invalid version '${RAW_INPUT}'. Expected X.Y.Z (e.g. 1.0.0)."
+              exit 1
+            fi
+            VERSION="${RAW_INPUT}"
+          else
+            LATEST_TAG="$(git tag -l | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)"
+            if [ -z "${LATEST_TAG}" ]; then
+              VERSION="0.1.0"
+            else
+              IFS='.' read -r MAJOR MINOR PATCH <<< "${LATEST_TAG}"
+              VERSION="${MAJOR}.${MINOR}.$((PATCH + 1))"
+            fi
+          fi
+
+          if git rev-parse -q --verify "refs/tags/${VERSION}" >/dev/null; then
+            echo "::error::Tag '${VERSION}' already exists."
+            exit 1
+          fi
+
+          echo "Computed release version: ${VERSION} (commit: ${SHORT_SHA})"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
-          echo "tag=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
 
       - name: Build release binaries
         env:
-          VERSION: ${{ steps.version.outputs.sha }}
+          VERSION: ${{ steps.version.outputs.version }}
+          COMMIT: ${{ steps.version.outputs.sha }}
         run: |
           mkdir -p dist
           BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          LDFLAGS="-X dotdev/internal/version.Version=${VERSION} -X dotdev/internal/version.Commit=${VERSION} -X dotdev/internal/version.BuildDate=${BUILD_DATE}"
+          LDFLAGS="-X dotdev/internal/version.Version=${VERSION} -X dotdev/internal/version.Commit=${COMMIT} -X dotdev/internal/version.BuildDate=${BUILD_DATE}"
           GOOS=darwin GOARCH=arm64 go build -ldflags "${LDFLAGS}" -o dist/dotdev-darwin-arm64 ./cmd/dotdev
           GOOS=darwin GOARCH=amd64 go build -ldflags "${LDFLAGS}" -o dist/dotdev-darwin-amd64 ./cmd/dotdev
           GOOS=linux GOARCH=amd64 go build -ldflags "${LDFLAGS}" -o dist/dotdev-linux-amd64 ./cmd/dotdev
