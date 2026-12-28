@@ -16,13 +16,17 @@ import (
 
 const (
 	DefaultSandboxName     = "dotdev-openshell"
-	DefaultImageTag        = "dotdev/openshell-agent:latest"
 	DefaultGatewayPort     = 8080
 	DefaultWorkspaceVolume = "dotdev-openshell-workspace"
 	DefaultWorkspaceDir    = "/workspace"
 	DefaultAgentUser       = "agent"
 	InstallDocsURL         = "https://github.com/ai-openshell/openshell"
 )
+
+// DefaultImageTag is the default OpenShell agent sandbox image.
+// Local builds default to the locally built image; release builds override this
+// via -ldflags to point at the matching GHCR release tag.
+var DefaultImageTag = "dotdev/openshell-agent:latest"
 
 var defaultAllowHosts = []string{
 	"github.com",
@@ -32,6 +36,7 @@ var defaultAllowHosts = []string{
 	"openrouter.ai",
 	"opencode.ai",
 	"models.opencode.ai",
+	"antigravity.google",
 	"generativelanguage.googleapis.com",
 	"oauth2.googleapis.com",
 	"play.googleapis.com",

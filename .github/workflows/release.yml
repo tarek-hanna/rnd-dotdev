@@ -10,6 +10,7 @@ on:
 
 permissions:
   contents: write
+  packages: write
 
 jobs:
   check:
@@ -68,14 +69,39 @@ jobs:
           echo "tag=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
 
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push OpenShell base image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/openshell-agent.Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ghcr.io/tarek-hanna/rnd-dotdev/openshell-agent:${{ steps.version.outputs.version }}
+            ghcr.io/tarek-hanna/rnd-dotdev/openshell-agent:latest
+
       - name: Build release binaries
         env:
           VERSION: ${{ steps.version.outputs.version }}
           COMMIT: ${{ steps.version.outputs.sha }}
+          IMAGE_TAG: ghcr.io/tarek-hanna/rnd-dotdev/openshell-agent:${{ steps.version.outputs.version }}
         run: |
           mkdir -p dist
           BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          LDFLAGS="-X dotdev/internal/version.Version=${VERSION} -X dotdev/internal/version.Commit=${COMMIT} -X dotdev/internal/version.BuildDate=${BUILD_DATE}"
+          LDFLAGS="-X dotdev/internal/version.Version=${VERSION} -X dotdev/internal/version.Commit=${COMMIT} -X dotdev/internal/version.BuildDate=${BUILD_DATE} -X dotdev/internal/openshell.DefaultImageTag=${IMAGE_TAG}"
           GOOS=darwin GOARCH=arm64 go build -ldflags "${LDFLAGS}" -o dist/dotdev-darwin-arm64 ./cmd/dotdev
           GOOS=darwin GOARCH=amd64 go build -ldflags "${LDFLAGS}" -o dist/dotdev-darwin-amd64 ./cmd/dotdev
           GOOS=linux GOARCH=amd64 go build -ldflags "${LDFLAGS}" -o dist/dotdev-linux-amd64 ./cmd/dotdev
