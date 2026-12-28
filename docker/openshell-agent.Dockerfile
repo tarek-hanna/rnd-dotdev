@@ -55,6 +55,7 @@ RUN if id -u 1000 >/dev/null 2>&1; then \
         /workspace \
         /home/agent/.cache \
         /home/agent/.local/bin \
+        /home/agent/.opencode/bin \
         /home/agent/.config/opencode \
         /home/agent/.gemini \
         /home/agent/.copilot \
