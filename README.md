@@ -67,11 +67,13 @@ just openshell-build-image          # build dotdev/openshell-agent:latest locall
 dotdev openshell init               # install CLI/driver if needed & create dotdev-openshell
 dotdev openshell status             # check gateway, sandbox, image & cred names
 dotdev openshell creds set OPENROUTER_API_KEY --allow-host openrouter.ai
-dotdev openshell exec -- opencode   # run a harness CLI from your host terminal
-dotdev openshell shell              # open an interactive shell in /workspace
+dotdev openshell agent --remote opencode  # start OpenCode background service + Tailscale HTTPS + pairing QR
+dotdev openshell agent agy                # run interactive agy CLI inside the OpenShell sandbox
+dotdev openshell remote stop opencode     # tear down Tailscale serve + forward when done
+dotdev openshell shell                    # open an interactive shell in /workspace
 ```
 
-Other OpenShell commands: `creds list|remove`, `config show|get|set`, `stop`, `down [--volumes]`, `rebuild`.
+Other OpenShell commands: `creds list|remove`, `config show|get|set`, `agent [--remote] <opencode|agy|copilot> [-- extra-args]`, `remote start|stop|status`, `stop`, `down [--volumes]`, `rebuild`.
 
 ## Development (`Justfile`)
 

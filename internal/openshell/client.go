@@ -474,7 +474,7 @@ func (c *Client) InspectSandbox(ctx context.Context, name string) (SandboxState,
 
 	status := "running"
 	switch {
-	case strings.Contains(lower, "running"):
+	case strings.Contains(lower, "running") || strings.Contains(lower, "phase: ready"):
 		status = "running"
 	case strings.Contains(lower, "stopped") || strings.Contains(lower, "exited"):
 		status = "stopped"

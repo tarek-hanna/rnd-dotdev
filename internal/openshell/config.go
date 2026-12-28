@@ -31,6 +31,12 @@ var defaultAllowHosts = []string{
 	"copilot-proxy.githubusercontent.com",
 	"openrouter.ai",
 	"generativelanguage.googleapis.com",
+	"oauth2.googleapis.com",
+	"play.googleapis.com",
+	"daily-cloudcode-pa.googleapis.com",
+	"cloudcode-pa.googleapis.com",
+	"www.googleapis.com",
+	"aicode.googleapis.com",
 }
 
 var registryAllowHosts = []string{
@@ -51,14 +57,15 @@ type CredMeta struct {
 
 // Config holds non-secret configuration for the shared dotdev OpenShell sandbox.
 type Config struct {
-	SandboxName     string              `json:"sandbox_name"`
-	Image           string              `json:"image"`
-	GatewayPort     int                 `json:"gateway_port"`
-	WorkspaceVolume string              `json:"workspace_volume"`
-	AllowHosts      []string            `json:"allow_hosts"`
-	AllowRegistries bool                `json:"allow_registries"`
-	Creds           map[string]CredMeta `json:"creds,omitempty"`
-	UpdatedAt       time.Time           `json:"updated_at"`
+	SandboxName     string                 `json:"sandbox_name"`
+	Image           string                 `json:"image"`
+	GatewayPort     int                    `json:"gateway_port"`
+	WorkspaceVolume string                 `json:"workspace_volume"`
+	AllowHosts      []string               `json:"allow_hosts"`
+	AllowRegistries bool                   `json:"allow_registries"`
+	Creds           map[string]CredMeta    `json:"creds,omitempty"`
+	Remotes         map[string]RemoteEntry `json:"remotes,omitempty"`
+	UpdatedAt       time.Time              `json:"updated_at"`
 }
 
 // DefaultConfig returns a Config initialized with the specification defaults.
@@ -323,6 +330,12 @@ func GeneratePolicyYAML(c *Config) string {
 		netPolicies["allow_hosts"] = map[string]any{
 			"name":      "dotdev-allow-hosts",
 			"endpoints": endpoints,
+			"binaries": []map[string]string{
+				{"path": "/usr/bin/curl"},
+				{"path": "/usr/bin/git"},
+				{"path": homeDir + "/.opencode/bin/opencode"},
+				{"path": homeDir + "/.local/bin/agy"},
+			},
 		}
 	}
 

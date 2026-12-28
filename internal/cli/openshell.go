@@ -19,9 +19,9 @@ import (
 func newOpenshellCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "openshell",
-		Short: "Manage the shared NVIDIA OpenShell agent sandbox",
-		Long: `Manage the shared policy-locked NVIDIA OpenShell agent sandbox
-(dotdev-openshell) running on top of your existing Docker Desktop instance.`,
+		Short: "Manage the NVIDIA OpenShell sandbox and gateway",
+		Long: `Manage the shared policy-locked OpenShell sandbox and OpenShell gateway
+running on top of your existing Docker Desktop instance.`,
 	}
 
 	cmd.AddCommand(
@@ -31,6 +31,8 @@ func newOpenshellCmd() *cobra.Command {
 		newOpenshellExecCmd(),
 		newOpenshellCredsCmd(),
 		newOpenshellConfigCmd(),
+		newOpenshellRemoteCmd(),
+		newOpenshellAgentCmd(),
 		newOpenshellStopCmd(),
 		newOpenshellDownCmd(),
 		newOpenshellRebuildCmd(),
@@ -88,7 +90,7 @@ func checkAgentImage(ctx context.Context, image string, errOut io.Writer) error 
 func newOpenshellInitCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "init",
-		Short: "Initialize the OpenShell gateway and agent sandbox",
+		Short: "Initialize the OpenShell gateway and OpenShell sandbox",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
@@ -179,7 +181,7 @@ func newOpenshellInitCmd() *cobra.Command {
 func newOpenshellStatusCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "status",
-		Short: "Show health and status of the OpenShell gateway and agent sandbox",
+		Short: "Show health and status of the OpenShell gateway and OpenShell sandbox",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
@@ -618,6 +620,10 @@ func newOpenshellStopCmd() *cobra.Command {
 			if err := oscli.StopSandbox(cmd.Context()); err != nil {
 				return fmt.Errorf("stop sandbox %q: %w", cfg.SandboxName, err)
 			}
+			if len(cfg.Remotes) > 0 {
+				stopAllRemotes(cmd.Context(), cfg, cmd.OutOrStdout())
+				_ = cfg.Save()
+			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Stopped sandbox %s (gateway remains running).\n", cfg.SandboxName)
 			return nil
 		},
@@ -629,7 +635,7 @@ func newOpenshellDownCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "down",
-		Short: "Remove the agent sandbox and stop the OpenShell gateway stack",
+		Short: "Remove the OpenShell sandbox and stop the OpenShell gateway",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
@@ -652,6 +658,11 @@ func newOpenshellDownCmd() *cobra.Command {
 				}
 			}
 
+			if len(cfg.Remotes) > 0 {
+				stopAllRemotes(ctx, cfg, cmd.OutOrStdout())
+				_ = cfg.Save()
+			}
+
 			if err := oscli.GatewayDown(ctx); err != nil {
 				return fmt.Errorf("stop OpenShell gateway: %w", err)
 			}
@@ -672,7 +683,7 @@ func newOpenshellDownCmd() *cobra.Command {
 func newOpenshellRebuildCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "rebuild",
-		Short: "Recreate the agent sandbox from the latest local agent image",
+		Short: "Recreate the OpenShell sandbox from the latest local agent image",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()

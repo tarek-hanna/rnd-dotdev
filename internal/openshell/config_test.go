@@ -39,6 +39,12 @@ func TestDefaultConfig(t *testing.T) {
 		"copilot-proxy.githubusercontent.com",
 		"openrouter.ai",
 		"generativelanguage.googleapis.com",
+		"oauth2.googleapis.com",
+		"play.googleapis.com",
+		"daily-cloudcode-pa.googleapis.com",
+		"cloudcode-pa.googleapis.com",
+		"www.googleapis.com",
+		"aicode.googleapis.com",
 	}
 	if !reflect.DeepEqual(cfg.AllowHosts, wantHosts) {
 		t.Fatalf("AllowHosts = %v, want %v", cfg.AllowHosts, wantHosts)

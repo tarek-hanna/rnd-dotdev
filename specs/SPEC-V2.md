@@ -130,3 +130,55 @@ If we proceed with v2.0, the smallest clean refactor is:
 3. **OS portability:** Do you care about Linux/Windows support later, or is macOS 26+ Apple Silicon–only fine?
 4. **Reproducibility strictness:** Is `ubuntu:26.04` + `apt` `packages:` good enough, or do you want pinned lockfiles via `Devbox` / `Nix` inside the workshop?
 5. **Secrets boundary:** Adopt **OpenShell's opaque placeholder + supervisor swap**, rely on `sbx`'s host proxy, or keep `dotdev` standalone with a minimal host-side proxy?
+
+---
+
+## 7. Remote Access to Agent Web UIs via Host-Only Tailscale
+
+**Goal:** Reach web UIs for one or more agents running inside `dotdev-openshell` (e.g., OpenCode web, `agy`) from your phone **without** weakening sandbox isolation or exposing anything to the public internet.
+
+### 7.1 Architecture (Tailscale on Host ONLY)
+
+```mermaid
+flowchart LR
+    Phone["Phone (Tailscale app)"] -->|"Private WireGuard HTTPS (*.ts.net)"| TS["tailscale serve (macOS Host ONLY)"]
+    TS -->|"127.0.0.1:4096 (opencode)"| FWD1["openshell forward start"]
+    TS -->|"127.0.0.1:4097 (agy)"| FWD2["openshell forward start"]
+    FWD1 -->|"gRPC tunnel via gateway"| OC["opencode web (inside dotdev-openshell)"]
+    FWD2 -->|"gRPC tunnel via gateway"| AGY["agy web (inside dotdev-openshell)"]
+```
+
+- **Tailscale never runs inside `dotdev-openshell`.** No `/dev/net/tun`, no Tailscale auth keys, no tailnet visibility from inside the sandbox.
+- **`openshell forward start`** forwards each agent's web port strictly to **`127.0.0.1:<local-port>`** on your Mac over OpenShell's gRPC tunnel (no `0.0.0.0` host port publishing, no LAN/Wi-Fi exposure).
+- **`tailscale serve`** (never `tailscale funnel`) terminates HTTPS on your private tailnet (`https://<mac>.<tailnet>.ts.net:<port>`) and proxies only to those loopback ports.
+
+### 7.2 Supporting Multiple Agents Cleanly
+Use a dedicated loopback port per agent and expose them **on demand** (closed by default):
+
+| Agent | Sandbox Port | Host Loopback | Tailscale HTTPS Endpoint (example) |
+|---|---|---|---|
+| `opencode` | `4096` | `127.0.0.1:4096` | `https://<mac>.<tailnet>.ts.net:8443` *(or path `/opencode`)* |
+| `agy` | `4097` | `127.0.0.1:4097` | `https://<mac>.<tailnet>.ts.net:8444` *(or path `/agy`)* |
+| Future agent | `<port>` | `127.0.0.1:<port>` | Dedicated port / path |
+
+**Commands (implemented):**
+```text
+dotdev openshell agent --remote opencode           # starts opencode service, forwards its live port, runs tailscale serve (:8443), prints native one-scan pair QR
+dotdev openshell agent <opencode|agy|copilot>      # interactive CLI in /workspace (no Tailscale/forward)
+dotdev openshell remote start <opencode|port>      # preset: opencode (4096 -> :8443), or any custom port
+dotdev openshell remote stop  [opencode|port|all]  # tears down `tailscale serve` + `openshell forward`
+dotdev openshell remote status                     # lists active forwards and private tailnet URLs
+```
+*(Also tear down all active forwards automatically on `dotdev openshell stop` / `down`.)*
+
+> **Prefer separate HTTPS ports over subpaths** unless an agent's web UI explicitly supports a base path (many SPAs break assets/WebSockets under `/opencode/`).
+
+### 7.3 Security & Isolation Checklist
+1. **Use `tailscale serve`, NEVER `tailscale funnel`:** `serve` restricts access to your authenticated tailnet devices; `funnel` publishes the agent UI to the public internet.
+2. **Loopback-only binding everywhere:** bind `openshell forward` strictly to `127.0.0.1` so coffee-shop Wi-Fi or LAN devices can never reach the port directly.
+3. **One-way trust boundary:** `tailscale serve` proxies *inbound* HTTPS into the sandbox port only. The sandbox still **cannot** initiate connections to your Mac's services, LAN, or other tailnet machines (Landlock + `seccomp` + OpenShell default-deny egress remain enforced).
+4. **Tailscale ACLs:** limit access to these HTTPS ports strictly to your own user/phone device tag rather than every device in your tailnet.
+5. **App-level auth as defense-in-depth:** enable password/token auth inside the agent's web UI whenever supported, since Tailscale authenticates the *device*, not the session.
+6. **Least-privilege exposure & cleanup:** keep forwards **off by default**; start only the agent port you need when stepping away from your laptop, and stop it when back.
+7. **Token protection still holds:** API keys (`OPENROUTER_API_KEY`, etc.) remain managed by OpenShell outside the sandbox—remote web access never requires placing raw tokens in `/workspace/.env`.
+8. **Operational note (macOS):** the Mac must stay awake (e.g., `caffeinate -d`) while you're using the web UI from your phone, and WebSocket support must pass through unchanged (`tailscale serve` supports WebSockets natively).
