@@ -88,6 +88,7 @@ container mounted at /workspace and tracked in .dotdev.lock and
 	))
 	root.AddCommand(
 		newVersionCmd(),
+		newUpdateCmd(),
 		newInitCmd(),
 		newStartCmd(),
 		newStopCmd(),
