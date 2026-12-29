@@ -351,10 +351,9 @@ func newGHSignRemoveCmd() *cobra.Command {
 		nameFlag   string
 	)
 	cmd := &cobra.Command{
-		Use:     "remove",
-		Aliases: []string{"rm"},
-		Short:   "Remove stored SSH commit-signing key",
-		Args:    cobra.NoArgs,
+		Use:   "remove",
+		Short: "Remove stored SSH commit-signing key",
+		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			scope, err := resolveGHScope(cmd, globalFlag, nameFlag)
 			if err != nil {

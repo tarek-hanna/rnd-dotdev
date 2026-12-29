@@ -147,10 +147,9 @@ func newCredsRemoveCmd() *cobra.Command {
 		force     bool
 	)
 	cmd := &cobra.Command{
-		Use:     "remove <KEY>",
-		Aliases: []string{"rm"},
-		Short:   "Remove a stored credential provider",
-		Args:    cobra.ExactArgs(1),
+		Use:   "remove <KEY>",
+		Short: "Remove a stored credential provider",
+		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			key := args[0]
 			globCfg, err := openshell.LoadConfig()
