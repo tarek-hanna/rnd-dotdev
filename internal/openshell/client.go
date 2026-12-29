@@ -583,6 +583,9 @@ func (c *Client) CreateSandbox(ctx context.Context) error {
 	if err := c.ProvisionAgentCLIs(ctx); err != nil {
 		return err
 	}
+	if err := c.SyncGHSigning(ctx); err != nil {
+		return err
+	}
 	return nil
 }
 
