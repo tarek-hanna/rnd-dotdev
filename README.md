@@ -59,7 +59,7 @@ dotdev list                      # (alias: ls) show all tracked workspaces
 dotdev stop                      # stop sandbox (preserves state & volumes)
 dotdev restart                   # restart sandbox (does not reload .dotdev.yml)
 dotdev rebuild                   # recreate sandbox from .dotdev.yml (volumes & creds preserved)
-dotdev delete                    # (alias: down) remove sandbox (keeps volumes unless --volumes)
+dotdev delete                    # remove sandbox (keeps volumes unless --volumes)
 ```
 
 Other commands: `creds set [--global|--workspace <name>]`, `creds list`, `creds remove [--workspace <name>] [--force]`, `config show|get|set`, `doctor`, `version`.
