@@ -35,8 +35,8 @@ openshell-clean:
     @echo "OpenShell leftovers removed (Phase 1 dotdev containers and state.json untouched)."
 
 # Run Go unit tests
-test:
-    go test ./...
+test *ARGS:
+    go test {{ARGS}} ./...
 
 # Run static checks (go vet and golangci-lint if installed)
 lint:

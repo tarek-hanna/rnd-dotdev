@@ -25,7 +25,7 @@ jobs:
         run: just lint
 
       - name: Test
-        run: go test -v ./...
+        run: just test -v
 
       - name: Build
         run: just build
