@@ -520,8 +520,40 @@ func (c *Client) InspectSandbox(ctx context.Context, name string) (SandboxState,
 	}, nil
 }
 
-// CreateSandbox creates the OpenShell sandbox using configured name, image, policy, and workspace volume.
+// EnsurePersistentVolumes creates the named Docker volumes for projects and
+// agent config if they do not already exist (idempotent). Volumes are labeled
+// with OpenShell's default resource-admission labels so the Docker driver
+// permits attaching them to the sandbox in the default workspace scope.
+func (c *Client) EnsurePersistentVolumes(ctx context.Context) error {
+	dockerBin, err := exec.LookPath("docker")
+	if err != nil {
+		return fmt.Errorf("docker CLI not found in PATH: %w", err)
+	}
+	for _, vol := range []string{c.cfg.ProjectsVolume, c.cfg.ConfigVolume} {
+		if vol == "" {
+			continue
+		}
+		cmd := exec.CommandContext(ctx, dockerBin, "volume", "create",
+			"--label", "openshell.ai/sandbox-attachable=true",
+			"--label", "openshell.ai/sandbox-attachable-workspace=default",
+			"--label", "com.dotdev.managed=true",
+			vol,
+		)
+		var out bytes.Buffer
+		cmd.Stdout = &out
+		cmd.Stderr = &out
+		if err := cmd.Run(); err != nil {
+			return fmt.Errorf("ensure docker volume %s: %w: %s", vol, err, strings.TrimSpace(out.String()))
+		}
+	}
+	return nil
+}
+
+// CreateSandbox creates the OpenShell sandbox using configured name, image, policy, and persistent volumes.
 func (c *Client) CreateSandbox(ctx context.Context) error {
+	if err := c.EnsurePersistentVolumes(ctx); err != nil {
+		return err
+	}
 	bin, err := LookPath()
 	if err != nil {
 		return err
@@ -530,11 +562,16 @@ func (c *Client) CreateSandbox(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	driverCfg, err := c.cfg.DriverConfigJSON()
+	if err != nil {
+		return fmt.Errorf("build driver config for sandbox %s: %w", c.cfg.SandboxName, err)
+	}
 	args := []string{
 		"sandbox", "create",
 		"--name", c.cfg.SandboxName,
 		"--from", c.cfg.Image,
 		"--policy", policyPath,
+		"--driver-config-json", driverCfg,
 	}
 	// Re-attach all registered credential providers exclusively to this sandbox.
 	if len(c.cfg.Creds) > 0 {
@@ -558,7 +595,11 @@ func (c *Client) CreateSandbox(ctx context.Context) error {
 	cmd.Stdout = &out
 	cmd.Stderr = &out
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("create openshell sandbox %s: %w: %s", c.cfg.SandboxName, err, strings.TrimSpace(out.String()))
+		msg := strings.TrimSpace(out.String())
+		if strings.Contains(msg, "allow_driver_config") {
+			return fmt.Errorf("create openshell sandbox %s: %w: %s\nHint: add `[openshell.drivers.docker]` with `allow_driver_config = true` to your OpenShell gateway config (e.g. /opt/homebrew/var/openshell/gateway.toml) and restart the gateway", c.cfg.SandboxName, err, msg)
+		}
+		return fmt.Errorf("create openshell sandbox %s: %w: %s", c.cfg.SandboxName, err, msg)
 	}
 	if err := c.ProvisionAgentCLIs(ctx); err != nil {
 		return err
@@ -572,6 +613,59 @@ func (c *Client) CreateSandbox(ctx context.Context) error {
 const provisionAgentCLIsScript = `set -euo pipefail
 export HOME=/home/agent
 export PATH="/home/agent/.opencode/bin:/home/agent/.local/bin:/usr/local/bin:${PATH}"
+
+# Ensure persistent volume subdirectories exist and link agent session/config
+# directories into /workspace/config while keeping AGENTS.md symlinked to the
+# read-only image file /etc/dotdev/AGENT_CONTEXT.md.
+mkdir -p \
+  /workspace/projects \
+  /workspace/config/opencode \
+  /workspace/config/opencode-data \
+  /workspace/config/gemini \
+  /workspace/config/copilot \
+  /workspace/config/gh \
+  /workspace/.config \
+  /workspace/.local/share \
+  /home/agent/.config \
+  /home/agent/.local/share
+
+link_dir() {
+  local src="$1"
+  local dst="$2"
+  if [ -L "${dst}" ]; then
+    ln -sfn "${src}" "${dst}"
+  elif [ -d "${dst}" ]; then
+    entries="$(ls -A "${dst}" 2>/dev/null || true)"
+    if [ -z "${entries}" ]; then
+      rmdir "${dst}"
+      ln -s "${src}" "${dst}"
+    elif [ "${entries}" = "AGENTS.md" ] && [ -L "${dst}/AGENTS.md" ]; then
+      rm -f "${dst}/AGENTS.md"
+      rmdir "${dst}"
+      ln -s "${src}" "${dst}"
+    fi
+  elif [ ! -e "${dst}" ]; then
+    ln -s "${src}" "${dst}"
+  fi
+}
+
+link_dir /workspace/config/opencode /workspace/.config/opencode
+link_dir /workspace/config/opencode-data /workspace/.local/share/opencode
+link_dir /workspace/config/gh /workspace/.config/gh
+link_dir /workspace/config/gemini /workspace/.gemini
+link_dir /workspace/config/copilot /workspace/.copilot
+link_dir /workspace/config/opencode /home/agent/.config/opencode
+link_dir /workspace/config/opencode-data /home/agent/.local/share/opencode
+link_dir /workspace/config/gh /home/agent/.config/gh
+link_dir /workspace/config/gemini /home/agent/.gemini
+link_dir /workspace/config/copilot /home/agent/.copilot
+
+if [ -f /etc/dotdev/AGENT_CONTEXT.md ]; then
+  ln -sf /etc/dotdev/AGENT_CONTEXT.md /workspace/config/opencode/AGENTS.md
+  ln -sf /etc/dotdev/AGENT_CONTEXT.md /workspace/config/gemini/AGENTS.md
+  ln -sf /etc/dotdev/AGENT_CONTEXT.md /workspace/config/copilot/AGENTS.md
+fi
+
 if ! command -v opencode >/dev/null 2>&1; then
   # Rewrite percent-encoded %2f to / because OpenShell's L7 REST proxy drops TLS
   # connections containing %2f in npmjs URL paths (e.g., @opencode-ai%2fcli-*).
@@ -658,22 +752,30 @@ func (c *Client) StopSandbox(ctx context.Context) error {
 	return nil
 }
 
-// DeleteSandbox removes the OpenShell sandbox and optionally its workspace volume.
+// DeleteSandbox removes the OpenShell sandbox and, when removeVolume is true,
+// removes the persistent projects and config named Docker volumes.
 func (c *Client) DeleteSandbox(ctx context.Context, removeVolume bool) error {
 	bin, err := LookPath()
 	if err != nil {
 		return err
 	}
-	args := []string{"sandbox", "delete", c.cfg.SandboxName}
-	if removeVolume {
-		args = append(args, "--volumes")
-	}
-	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd := exec.CommandContext(ctx, bin, "sandbox", "delete", c.cfg.SandboxName)
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("delete openshell sandbox %s: %w: %s", c.cfg.SandboxName, err, strings.TrimSpace(out.String()))
+	}
+	if removeVolume {
+		if dockerBin, err := exec.LookPath("docker"); err == nil {
+			for _, vol := range []string{c.cfg.ProjectsVolume, c.cfg.ConfigVolume} {
+				if vol == "" {
+					continue
+				}
+				rmCmd := exec.CommandContext(ctx, dockerBin, "volume", "rm", "-f", vol)
+				_ = rmCmd.Run()
+			}
+		}
 	}
 	return nil
 }

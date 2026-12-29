@@ -178,7 +178,7 @@ func newOpenshellInitCmd() *cobra.Command {
 			fmt.Fprintf(out, "  Sandbox:  %s\n", cfg.SandboxName)
 			fmt.Fprintf(out, "  Image:    %s\n", cfg.Image)
 			fmt.Fprintf(out, "  Gateway:  http://127.0.0.1:%d (%s)\n", cfg.GatewayPort, gwStatus)
-			fmt.Fprintf(out, "  Volume:   %s (%s)\n", cfg.WorkspaceVolume, openshell.DefaultWorkspaceDir)
+			fmt.Fprintf(out, "  Volumes:  %s (%s), %s (%s)\n", cfg.ProjectsVolume, openshell.DefaultProjectsDir, cfg.ConfigVolume, openshell.DefaultConfigDir)
 			fmt.Fprintf(out, "  Config:   %s\n", cfgDir)
 			return nil
 		},
@@ -675,15 +675,15 @@ func newOpenshellDownCmd() *cobra.Command {
 			}
 
 			if removeVolumes {
-				fmt.Fprintf(cmd.OutOrStdout(), "Removed sandbox %s, workspace volume %s, and stopped gateway.\n", cfg.SandboxName, cfg.WorkspaceVolume)
+				fmt.Fprintf(cmd.OutOrStdout(), "Removed sandbox %s, volumes (%s, %s), and stopped gateway.\n", cfg.SandboxName, cfg.ProjectsVolume, cfg.ConfigVolume)
 			} else {
-				fmt.Fprintf(cmd.OutOrStdout(), "Removed sandbox %s and stopped gateway (workspace volume %s preserved).\n", cfg.SandboxName, cfg.WorkspaceVolume)
+				fmt.Fprintf(cmd.OutOrStdout(), "Removed sandbox %s and stopped gateway (volumes %s, %s preserved).\n", cfg.SandboxName, cfg.ProjectsVolume, cfg.ConfigVolume)
 			}
 			return nil
 		},
 	}
 
-	cmd.Flags().BoolVar(&removeVolumes, "volumes", false, "Also remove the persistent workspace volume")
+	cmd.Flags().BoolVar(&removeVolumes, "volumes", false, "Also remove the persistent projects and config Docker volumes")
 	return cmd
 }
 
@@ -725,8 +725,8 @@ func newOpenshellRebuildCmd() *cobra.Command {
 				return fmt.Errorf("recreate sandbox %q: %w", cfg.SandboxName, err)
 			}
 
-			fmt.Fprintf(cmd.OutOrStdout(), "Rebuilt sandbox %s from %s (workspace volume %s and credentials preserved).\n",
-				cfg.SandboxName, cfg.Image, cfg.WorkspaceVolume)
+			fmt.Fprintf(cmd.OutOrStdout(), "Rebuilt sandbox %s from %s (volumes %s, %s and credentials preserved).\n",
+				cfg.SandboxName, cfg.Image, cfg.ProjectsVolume, cfg.ConfigVolume)
 			return nil
 		},
 	}

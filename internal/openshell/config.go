@@ -18,7 +18,11 @@ const (
 	DefaultSandboxName     = "dotdev-openshell"
 	DefaultGatewayPort     = 8080
 	DefaultWorkspaceVolume = "dotdev-openshell-workspace"
+	DefaultProjectsVolume  = "dotdev-openshell-projects"
+	DefaultConfigVolume    = "dotdev-openshell-config"
 	DefaultWorkspaceDir    = "/workspace"
+	DefaultProjectsDir     = "/workspace/projects"
+	DefaultConfigDir       = "/workspace/config"
 	DefaultAgentUser       = "agent"
 	InstallDocsURL         = "https://github.com/ai-openshell/openshell"
 )
@@ -71,6 +75,8 @@ type Config struct {
 	Image           string                 `json:"image"`
 	GatewayPort     int                    `json:"gateway_port"`
 	WorkspaceVolume string                 `json:"workspace_volume"`
+	ProjectsVolume  string                 `json:"projects_volume,omitempty"`
+	ConfigVolume    string                 `json:"config_volume,omitempty"`
 	AllowHosts      []string               `json:"allow_hosts"`
 	AllowRegistries bool                   `json:"allow_registries"`
 	Creds           map[string]CredMeta    `json:"creds,omitempty"`
@@ -87,6 +93,8 @@ func DefaultConfig() *Config {
 		Image:           DefaultImageTag,
 		GatewayPort:     DefaultGatewayPort,
 		WorkspaceVolume: DefaultWorkspaceVolume,
+		ProjectsVolume:  DefaultProjectsVolume,
+		ConfigVolume:    DefaultConfigVolume,
 		AllowHosts:      hosts,
 		AllowRegistries: false,
 		Creds:           map[string]CredMeta{},
@@ -185,6 +193,12 @@ func LoadConfigFrom(dir string) (*Config, error) {
 	}
 	if cfg.WorkspaceVolume == "" {
 		cfg.WorkspaceVolume = DefaultWorkspaceVolume
+	}
+	if cfg.ProjectsVolume == "" {
+		cfg.ProjectsVolume = DefaultProjectsVolume
+	}
+	if cfg.ConfigVolume == "" {
+		cfg.ConfigVolume = DefaultConfigVolume
 	}
 	if cfg.Creds == nil {
 		cfg.Creds = map[string]CredMeta{}
@@ -312,8 +326,45 @@ func GenerateGatewayTOML(c *Config) string {
 		"",
 		"[openshell.driver.docker]",
 		fmt.Sprintf(`socket_path = %q`, socketPath),
+		"allow_driver_config = true",
 		"",
 	}, "\n")
+}
+
+// DriverConfigJSON returns the OpenShell --driver-config-json payload mounting
+// the persistent projects and config named Docker volumes inside /workspace.
+func (c *Config) DriverConfigJSON() (string, error) {
+	projectsVol := c.ProjectsVolume
+	if projectsVol == "" {
+		projectsVol = DefaultProjectsVolume
+	}
+	configVol := c.ConfigVolume
+	if configVol == "" {
+		configVol = DefaultConfigVolume
+	}
+	payload := map[string]any{
+		"docker": map[string]any{
+			"mounts": []map[string]any{
+				{
+					"type":      "volume",
+					"source":    projectsVol,
+					"target":    DefaultProjectsDir,
+					"read_only": false,
+				},
+				{
+					"type":      "volume",
+					"source":    configVol,
+					"target":    DefaultConfigDir,
+					"read_only": false,
+				},
+			},
+		},
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
 }
 
 // GeneratePolicyYAML returns the declarative OpenShell sandbox policy YAML
@@ -369,12 +420,6 @@ func GeneratePolicyYAML(c *Config) string {
 				"/tmp",
 				"/dev/null",
 				homeDir,
-				homeDir + "/.cache",
-				homeDir + "/.local",
-				homeDir + "/.opencode",
-				homeDir + "/.config",
-				homeDir + "/.gemini",
-				homeDir + "/.copilot",
 			},
 		},
 		"landlock": map[string]any{

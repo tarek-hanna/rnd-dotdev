@@ -53,6 +53,8 @@ RUN if id -u 1000 >/dev/null 2>&1; then \
     fi \
     && mkdir -p \
         /workspace \
+        /workspace/projects \
+        /workspace/config \
         /home/agent/.cache \
         /home/agent/.local/bin \
         /home/agent/.opencode/bin \

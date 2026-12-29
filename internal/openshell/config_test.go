@@ -25,6 +25,27 @@ func TestDefaultConfig(t *testing.T) {
 	if cfg.WorkspaceVolume != DefaultWorkspaceVolume {
 		t.Fatalf("WorkspaceVolume = %q, want %q", cfg.WorkspaceVolume, DefaultWorkspaceVolume)
 	}
+	if cfg.ProjectsVolume != DefaultProjectsVolume {
+		t.Fatalf("ProjectsVolume = %q, want %q", cfg.ProjectsVolume, DefaultProjectsVolume)
+	}
+	if cfg.ConfigVolume != DefaultConfigVolume {
+		t.Fatalf("ConfigVolume = %q, want %q", cfg.ConfigVolume, DefaultConfigVolume)
+	}
+	driverJSON, err := cfg.DriverConfigJSON()
+	if err != nil {
+		t.Fatalf("DriverConfigJSON failed: %v", err)
+	}
+	for _, want := range []string{
+		`"type":"volume"`,
+		`"source":"` + DefaultProjectsVolume + `"`,
+		`"target":"` + DefaultProjectsDir + `"`,
+		`"source":"` + DefaultConfigVolume + `"`,
+		`"target":"` + DefaultConfigDir + `"`,
+	} {
+		if !strings.Contains(driverJSON, want) {
+			t.Fatalf("DriverConfigJSON missing %s: %s", want, driverJSON)
+		}
+	}
 	if cfg.AllowRegistries {
 		t.Fatal("AllowRegistries should default to false")
 	}
@@ -198,8 +219,7 @@ func TestGenerateYAMLAndTOML(t *testing.T) {
 		"openrouter.ai",
 		"registry.npmjs.org",
 		"/workspace",
-		"/home/agent/.cache",
-		"/home/agent/.local",
+		"/home/agent",
 		`run_as_user: "1000"`,
 	} {
 		if !strings.Contains(policy, want) {
