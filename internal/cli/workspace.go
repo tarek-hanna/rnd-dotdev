@@ -372,10 +372,9 @@ func newDeleteCmd() *cobra.Command {
 		force         bool
 	)
 	cmd := &cobra.Command{
-		Use:     "delete",
-		Aliases: []string{"down"},
-		Short:   "Delete a workspace sandbox (volumes preserved unless --volumes)",
-		Args:    cobra.NoArgs,
+		Use:   "delete",
+		Short: "Delete a workspace sandbox (volumes preserved unless --volumes)",
+		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			ws, err := resolveWorkspace(nameFlag)
