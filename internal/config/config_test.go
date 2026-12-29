@@ -34,9 +34,6 @@ creds:
     - OPENROUTER_API_KEY
   workspace:
     - GH_TOKEN_A
-forwards:
-  - name: web
-    port: 5173
 `
 	if err := os.WriteFile(filepath.Join(dir, ConfigFileName), []byte(raw), 0o644); err != nil {
 		t.Fatalf("write config: %v", err)
@@ -57,9 +54,6 @@ forwards:
 	if len(cfg.Creds.Global) != 1 || len(cfg.Creds.Workspace) != 1 {
 		t.Fatalf("unexpected Creds: %+v", cfg.Creds)
 	}
-	if len(cfg.Forwards) != 1 || cfg.Forwards[0].Port != 5173 {
-		t.Fatalf("unexpected Forwards: %+v", cfg.Forwards)
-	}
 }
 
 func TestLoadConfigValidation(t *testing.T) {
@@ -67,9 +61,6 @@ func TestLoadConfigValidation(t *testing.T) {
 		name string
 		raw  string
 	}{
-		{"forward port too high", "forwards:\n  - name: bad\n    port: 70000\n"},
-		{"forward port zero", "forwards:\n  - name: bad\n    port: 0\n"},
-		{"forward empty name", "forwards:\n  - name: \"\"\n    port: 5173\n"},
 		{"base_image leading dash", "base_image: \"--bad\"\n"},
 		{"base_image whitespace", "base_image: \"ubuntu 26.04\"\n"},
 		{"binary relative path", "network:\n  binaries:\n    - bin/node\n"},

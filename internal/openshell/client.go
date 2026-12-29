@@ -3,6 +3,8 @@ package openshell
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -397,13 +399,10 @@ func (c *Client) RunDoctorChecks(ctx context.Context) []DoctorCheck {
 		checks = append(checks, DoctorCheck{Name: "openshell CLI", OK: true, Detail: bin})
 	}
 
-	if home, err := os.UserHomeDir(); err == nil {
-		driverPath := filepath.Join(home, ".local", "libexec", "openshell", "openshell-driver-docker")
-		if _, statErr := os.Stat(driverPath); statErr == nil {
-			checks = append(checks, DoctorCheck{Name: "openshell-driver-docker", OK: true, Detail: driverPath})
-		} else {
-			checks = append(checks, DoctorCheck{Name: "openshell-driver-docker", OK: false, Detail: "missing at " + driverPath + " (run `dotdev init`)"})
-		}
+	if driverPath, err := LookPathDockerDriver(); err != nil {
+		checks = append(checks, DoctorCheck{Name: "openshell-driver-docker", OK: false, Detail: "missing (run `dotdev init`)"})
+	} else {
+		checks = append(checks, DoctorCheck{Name: "openshell-driver-docker", OK: true, Detail: driverPath})
 	}
 
 	if _, err := c.GatewayStatus(ctx); err != nil {
@@ -412,7 +411,7 @@ func (c *Client) RunDoctorChecks(ctx context.Context) []DoctorCheck {
 		checks = append(checks, DoctorCheck{Name: "OpenShell gateway (mTLS)", OK: true, Detail: "reachable"})
 	}
 
-	gwCfgPath := "/opt/homebrew/var/openshell/gateway.toml"
+	gwCfgPath := homebrewGatewayTOMLPath()
 	if data, err := os.ReadFile(gwCfgPath); err == nil {
 		text := string(data)
 		if strings.Contains(text, "[openshell.drivers.docker]") && strings.Contains(text, "allow_driver_config = true") {
@@ -425,6 +424,19 @@ func (c *Client) RunDoctorChecks(ctx context.Context) []DoctorCheck {
 	}
 
 	return checks
+}
+
+func homebrewGatewayTOMLPath() string {
+	candidates := []string{"/opt/homebrew/var/openshell/gateway.toml", "/usr/local/var/openshell/gateway.toml"}
+	if !isAppleSiliconMac() {
+		candidates = []string{"/usr/local/var/openshell/gateway.toml", "/opt/homebrew/var/openshell/gateway.toml"}
+	}
+	for _, p := range candidates {
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+	}
+	return candidates[0]
 }
 
 // GatewayStatus runs `openshell status` and returns its trimmed output.
@@ -729,6 +741,31 @@ func (c *Client) StopSandbox(ctx context.Context) error {
 	return nil
 }
 
+// RemovePersistentVolumes removes the workspace's named Docker volumes idempotently.
+func (c *Client) RemovePersistentVolumes(ctx context.Context) error {
+	dockerBin, err := exec.LookPath("docker")
+	if err != nil {
+		return fmt.Errorf("docker CLI not found in PATH to remove volumes: %w", err)
+	}
+	for _, vol := range []string{c.cfg.ProjectsVolume, c.cfg.ConfigVolume} {
+		if vol == "" {
+			continue
+		}
+		rmCmd := exec.CommandContext(ctx, dockerBin, "volume", "rm", "-f", vol)
+		var rmOut bytes.Buffer
+		rmCmd.Stdout = &rmOut
+		rmCmd.Stderr = &rmOut
+		if err := rmCmd.Run(); err != nil {
+			msg := strings.TrimSpace(rmOut.String())
+			if strings.Contains(strings.ToLower(msg), "no such volume") {
+				continue
+			}
+			return fmt.Errorf("remove docker volume %s: %w: %s", vol, err, msg)
+		}
+	}
+	return nil
+}
+
 // DeleteSandbox removes the OpenShell sandbox and, when removeVolume is true,
 // removes the persistent projects and config named Docker volumes.
 func (c *Client) DeleteSandbox(ctx context.Context, removeVolume bool) error {
@@ -744,22 +781,7 @@ func (c *Client) DeleteSandbox(ctx context.Context, removeVolume bool) error {
 		return fmt.Errorf("delete openshell sandbox %s: %w: %s", c.cfg.SandboxName, err, strings.TrimSpace(out.String()))
 	}
 	if removeVolume {
-		dockerBin, err := exec.LookPath("docker")
-		if err != nil {
-			return fmt.Errorf("docker CLI not found in PATH to remove volumes: %w", err)
-		}
-		for _, vol := range []string{c.cfg.ProjectsVolume, c.cfg.ConfigVolume} {
-			if vol == "" {
-				continue
-			}
-			rmCmd := exec.CommandContext(ctx, dockerBin, "volume", "rm", "-f", vol)
-			var rmOut bytes.Buffer
-			rmCmd.Stdout = &rmOut
-			rmCmd.Stderr = &rmOut
-			if err := rmCmd.Run(); err != nil {
-				return fmt.Errorf("remove docker volume %s: %w: %s", vol, err, strings.TrimSpace(rmOut.String()))
-			}
-		}
+		return c.RemovePersistentVolumes(ctx)
 	}
 	return nil
 }
@@ -914,13 +936,17 @@ func buildProfileYAML(id, displayName, desc, category string, inference bool, cr
 }
 
 // ProviderNameFor maps a credential env var key and optional workspace name
-// to an OpenShell provider name and type. Empty workspace means --global.
+// to a collision-free OpenShell provider name and profile type ID.
+// Empty workspace means --global.
 func ProviderNameFor(key, workspace string) (name string, providerType string) {
 	ws := strings.TrimSpace(workspace)
 	upper := strings.ToUpper(strings.TrimSpace(key))
 	if ws != "" {
+		sum := sha256.Sum256([]byte(ws + "\x00" + upper))
+		shortHash := hex.EncodeToString(sum[:])[:8]
 		cleanKey := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(key), "_", "-"))
-		return "dotdev-ws-" + ws + "-" + cleanKey, "generic"
+		id := "dotdev-ws-" + shortHash + "-" + cleanKey
+		return id, id
 	}
 	switch upper {
 	case "OPENROUTER_API_KEY":
@@ -929,7 +955,7 @@ func ProviderNameFor(key, workspace string) (name string, providerType string) {
 		return "github", "github"
 	default:
 		clean := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(key), "_", "-"))
-		return clean, "generic"
+		return clean, clean
 	}
 }
 

@@ -27,12 +27,6 @@ type CredsConfig struct {
 	Workspace []string `yaml:"workspace,omitempty"`
 }
 
-// ForwardSpec declares a loopback-only preview port forwarded via `openshell forward`.
-type ForwardSpec struct {
-	Name string `yaml:"name"`
-	Port int    `yaml:"port"`
-}
-
 // Config holds declarative workspace settings from .dotdev.yml.
 type Config struct {
 	Name      string        `yaml:"name,omitempty"`
@@ -40,7 +34,6 @@ type Config struct {
 	Packages  []string      `yaml:"packages,omitempty"`
 	Network   NetworkConfig `yaml:"network,omitempty"`
 	Creds     CredsConfig   `yaml:"creds,omitempty"`
-	Forwards  []ForwardSpec `yaml:"forwards,omitempty"`
 }
 
 // DefaultConfig returns an empty Config with defaults left unset so callers
@@ -75,14 +68,6 @@ func LoadConfig(rootDir string) (*Config, error) {
 		p := strings.TrimSpace(b)
 		if !strings.HasPrefix(p, "/") || strings.ContainsAny(p, " \t\r\n") {
 			return nil, fmt.Errorf("%s: invalid network.binaries entry %q (must be an absolute path without whitespace)", path, b)
-		}
-	}
-	for _, f := range cfg.Forwards {
-		if strings.TrimSpace(f.Name) == "" {
-			return nil, fmt.Errorf("%s: forward entry requires a non-empty name", path)
-		}
-		if f.Port < 1 || f.Port > 65535 {
-			return nil, fmt.Errorf("%s: invalid port %d for forward %q (must be 1-65535)", path, f.Port, f.Name)
 		}
 	}
 
@@ -128,11 +113,6 @@ creds:
     # - GH_TOKEN
   workspace: []
     # - MY_WORKSPACE_TOKEN
-
-# Loopback-only preview ports forwarded via `+"`openshell forward`"+` (never 0.0.0.0).
-forwards: []
-  # - name: web
-  #   port: 5173
 `, wsName)
 }
 

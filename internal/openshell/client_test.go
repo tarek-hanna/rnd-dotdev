@@ -37,9 +37,7 @@ func TestProviderNameFor(t *testing.T) {
 		{"OPENROUTER_API_KEY", "", "openrouter", "openrouter"},
 		{"GH_TOKEN", "", "github", "github"},
 		{"GITHUB_TOKEN", "", "github", "github"},
-		{"MY_API_KEY", "", "my-api-key", "generic"},
-		{"OPENROUTER_API_KEY", "work-a", "dotdev-ws-work-a-openrouter-api-key", "generic"},
-		{"GH_TOKEN", "work-a", "dotdev-ws-work-a-gh-token", "generic"},
+		{"MY_API_KEY", "", "my-api-key", "my-api-key"},
 	}
 	for _, tc := range cases {
 		gotName, gotType := ProviderNameFor(tc.key, tc.ws)
@@ -47,6 +45,16 @@ func TestProviderNameFor(t *testing.T) {
 			t.Errorf("ProviderNameFor(%q, %q) = (%q, %q), want (%q, %q)",
 				tc.key, tc.ws, gotName, gotType, tc.wantName, tc.wantType)
 		}
+	}
+
+	// Verify workspace+key pairs never collide (e.g. a + B_C vs a-b + C).
+	n1, t1 := ProviderNameFor("B_C", "a")
+	n2, t2 := ProviderNameFor("C", "a-b")
+	if n1 == n2 {
+		t.Fatalf("provider ID collision: %q == %q", n1, n2)
+	}
+	if n1 != t1 || n2 != t2 {
+		t.Fatalf("expected profile ID to equal provider type: (%q,%q), (%q,%q)", n1, t1, n2, t2)
 	}
 }
 

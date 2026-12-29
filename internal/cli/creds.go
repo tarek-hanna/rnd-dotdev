@@ -79,6 +79,17 @@ func newCredsSetCmd() *cobra.Command {
 				if err := openshell.NewClient(wsCfg).SetWorkspaceCredential(cmd.Context(), ws, key, secret, allowHosts); err != nil {
 					return err
 				}
+				wsCreds, err := openshell.LoadWorkspaceCreds(ws)
+				if err != nil {
+					return err
+				}
+				wsCreds[key] = openshell.CredMeta{
+					Name:       key,
+					AllowHosts: allowHosts,
+				}
+				if err := openshell.SaveWorkspaceCreds(ws, wsCreds); err != nil {
+					return err
+				}
 				fmt.Fprintf(cmd.OutOrStdout(), "Stored workspace credential %s for %q (run `dotdev rebuild -n %s` to attach).\n", key, ws, ws)
 				return nil
 			}
@@ -153,6 +164,10 @@ func newCredsRemoveCmd() *cobra.Command {
 				wsCfg := globCfg.ForWorkspace(ws, "", nil, false, nil)
 				if err := openshell.NewClient(wsCfg).RemoveWorkspaceCredential(cmd.Context(), ws, key); err != nil {
 					return err
+				}
+				if wsCreds, err := openshell.LoadWorkspaceCreds(ws); err == nil {
+					delete(wsCreds, key)
+					_ = openshell.SaveWorkspaceCreds(ws, wsCreds)
 				}
 				fmt.Fprintf(cmd.OutOrStdout(), "Removed workspace credential %s for %q.\n", key, ws)
 				return nil

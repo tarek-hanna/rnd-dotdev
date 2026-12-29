@@ -81,6 +81,11 @@ func newOpenshellRemoteStartCmd() *cobra.Command {
 				return err
 			}
 
+			wsKey := remoteKeyFor(ws.Name, entry.Name)
+			if err := checkRemotePortConflict(cfg, wsKey, entry.Port, entry.HTTPSPort); err != nil {
+				return err
+			}
+
 			fmt.Fprintf(out, "Starting loopback forward 127.0.0.1:%d -> %s:%d...\n", entry.Port, ws.WSCfg.SandboxName, entry.Port)
 			if err := oscli.StartForward(ctx, entry.Port); err != nil {
 				return err
@@ -207,6 +212,21 @@ func newOpenshellRemoteStatusCmd() *cobra.Command {
 			return tw.Flush()
 		},
 	}
+}
+
+func checkRemotePortConflict(cfg *openshell.Config, selfKey string, port, httpsPort int) error {
+	for key, r := range cfg.Remotes {
+		if key == selfKey {
+			continue
+		}
+		if r.Port == port {
+			return fmt.Errorf("loopback port %d is already in use by remote %q", port, key)
+		}
+		if r.HTTPSPort == httpsPort {
+			return fmt.Errorf("Tailscale HTTPS port %d is already in use by remote %q (pass --https-port <other>)", httpsPort, key)
+		}
+	}
+	return nil
 }
 
 func stopWorkspaceRemotes(ctx context.Context, cfg *openshell.Config, workspace string, out io.Writer) {
@@ -356,6 +376,10 @@ With --remote (placed before the agent name; supported for opencode only):
 			}
 
 			if !noRemote {
+				wsKey := remoteKeyFor(ws.Name, entry.Name)
+				if err := checkRemotePortConflict(cfg, wsKey, servicePort, entry.HTTPSPort); err != nil {
+					return err
+				}
 				tsBin, err := openshell.LookPathTailscale()
 				if err != nil {
 					return err

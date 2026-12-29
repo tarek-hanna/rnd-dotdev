@@ -134,6 +134,58 @@ func WorkspacePolicyPath(workspace string) (string, error) {
 	return filepath.Join(dir, "policy.yaml"), nil
 }
 
+// WorkspaceCredsPath returns ~/.config/dotdev/openshell/workspaces/<name>/creds.json.
+func WorkspaceCredsPath(workspace string) (string, error) {
+	dir, err := WorkspaceConfigDir(workspace)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "creds.json"), nil
+}
+
+// LoadWorkspaceCreds reads non-secret workspace credential metadata from creds.json.
+func LoadWorkspaceCreds(workspace string) (map[string]CredMeta, error) {
+	p, err := WorkspaceCredsPath(workspace)
+	if err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(p)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return map[string]CredMeta{}, nil
+		}
+		return nil, fmt.Errorf("read workspace creds %s: %w", p, err)
+	}
+	out := map[string]CredMeta{}
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("parse workspace creds %s: %w", p, err)
+	}
+	return out, nil
+}
+
+// SaveWorkspaceCreds writes non-secret workspace credential metadata atomically (0600).
+func SaveWorkspaceCreds(workspace string, creds map[string]CredMeta) error {
+	dir, err := WorkspaceConfigDir(workspace)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("create workspace config directory %s: %w", dir, err)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return fmt.Errorf("chmod workspace config directory %s: %w", dir, err)
+	}
+	if creds == nil {
+		creds = map[string]CredMeta{}
+	}
+	data, err := json.MarshalIndent(creds, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal workspace creds: %w", err)
+	}
+	data = append(data, '\n')
+	return writeFileAtomic(filepath.Join(dir, "creds.json"), data, 0o600)
+}
+
 // ForWorkspace returns a workspace-scoped Config derived from the global config c.
 func (c *Config) ForWorkspace(workspace, image string, allowHosts []string, allowRegistries bool, extraBinaries []string) *Config {
 	ws := strings.TrimSpace(workspace)
