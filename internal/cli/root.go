@@ -169,6 +169,9 @@ func resolveWorkspace(nameFlag string) (*resolvedWorkspace, error) {
 				return nil, fmt.Errorf("no workspace found for %s and no --name/-n provided.\nRun `dotdev init` here, or pass --name <workspace>", cwd)
 			}
 		}
+		if err := reg.CheckNameUnique(name, rootDir); err != nil {
+			return nil, err
+		}
 	}
 
 	projCfg := config.DefaultConfig()
@@ -206,9 +209,14 @@ func resolveWorkspace(nameFlag string) (*resolvedWorkspace, error) {
 				wsCreds[k] = meta
 			}
 		}
+		wsSaved, _ := openshell.LoadWorkspaceCreds(name)
 		for _, k := range projCfg.Creds.Workspace {
 			pName, _ := openshell.ProviderNameFor(k, name)
-			wsCreds[pName] = openshell.CredMeta{Name: k}
+			if meta, ok := wsSaved[k]; ok {
+				wsCreds[pName] = meta
+			} else {
+				wsCreds[pName] = openshell.CredMeta{Name: k}
+			}
 		}
 	} else {
 		for k, meta := range globCfg.Creds {
@@ -267,6 +275,12 @@ func ensureWorkspaceImage(ctx context.Context, ws *resolvedWorkspace, errOut io.
 }
 
 func ensureOpenshellBinary(errOut io.Writer) (string, error) {
+	if _, err := openshell.LookPathDockerDriver(); err != nil {
+		fmt.Fprintf(errOut, "openshell-driver-docker not found. Installing prebuilt driver...\n")
+		if err := openshell.InstallDockerDriver(context.Background(), errOut); err != nil {
+			return "", fmt.Errorf("install openshell-driver-docker: %w", err)
+		}
+	}
 	if bin, err := openshell.LookPath(); err == nil {
 		return bin, nil
 	}

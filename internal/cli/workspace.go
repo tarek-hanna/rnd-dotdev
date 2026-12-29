@@ -389,7 +389,12 @@ func newDeleteCmd() *cobra.Command {
 				return fmt.Errorf("inspect sandbox %q: %w", ws.WSCfg.SandboxName, err)
 			}
 			if st.Exists {
-				if err := ws.Client.DeleteSandbox(ctx, removeVolumes); err != nil {
+				if err := ws.Client.DeleteSandbox(ctx, false); err != nil {
+					return err
+				}
+			}
+			if removeVolumes {
+				if err := ws.Client.RemovePersistentVolumes(ctx); err != nil {
 					return err
 				}
 			}
