@@ -1,0 +1,36 @@
+# dotdev v2 workspace configuration.
+# Uncomment and customize the options you need, then run `dotdev rebuild`.
+
+name: rnd-dotdev
+# base_image: ghcr.io/tarek-hanna/rnd-dotdev/openshell-agent:latest
+
+# System packages installed at image build time (USER root -> apt-get -> USER agent).
+# Leave empty to use the base image directly with no local Docker build.
+packages: []
+  # - build-essential
+  # - libsqlite3-dev
+
+network:
+  allow_registries: false
+  # Extra outbound HTTPS (443) hosts merged with the global baseline.
+  allow_hosts: []
+    # - api.nuget.org
+  # Extra executables allowed to make outbound HTTPS calls (strict by default).
+  # Defaults: /usr/bin/curl, /usr/bin/git, /usr/bin/gh,
+  #           /home/agent/.opencode/bin/opencode, /home/agent/.local/bin/agy
+  binaries: []
+    # - /home/agent/.local/share/fnm/node-versions/current/installation/bin/node
+    # - /home/agent/.local/share/fnm/node-versions/current/installation/bin/npm
+    # - /home/agent/.bun/bin/bun
+    # - /home/agent/.local/bin/uv
+    # - /home/agent/.local/go/bin/go
+    # - /home/agent/.dotnet/dotnet
+
+# OpenShell provider NAMES only (never raw secret values).
+# Omit or leave empty to attach all registered --global providers.
+creds:
+  global: []
+    # - OPENROUTER_API_KEY
+    # - GH_TOKEN
+  workspace: []
+    # - MY_WORKSPACE_TOKEN
