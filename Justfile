@@ -34,6 +34,10 @@ openshell-clean:
     rm -f "/opt/homebrew/var/log/openshell/openshell-gateway.out.log" "/opt/homebrew/var/log/openshell/openshell-gateway.err.log" 2>/dev/null || true
     @echo "OpenShell leftovers removed (Phase 1 dotdev containers and state.json untouched)."
 
+# Run Go unit tests
+test:
+    go test ./...
+
 # Run static checks (go vet and golangci-lint if installed)
 lint:
     go vet ./...

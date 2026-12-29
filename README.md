@@ -86,7 +86,7 @@ git clone https://github.com/<you>/rnd-dotdev.git
 cd rnd-dotdev
 just setup                  # go mod download && go mod tidy
 just fmt && just lint       # gofmt + go vet (+ golangci-lint if installed)
-go test ./...               # run unit tests
+just test                   # run unit tests
 just install                # build & install local binary to ~/.local/bin/dotdev
 just openshell-build-image  # build local dotdev/openshell-agent:latest base image
 ```
@@ -96,6 +96,7 @@ just openshell-build-image  # build local dotdev/openshell-agent:latest base ima
 | `just setup` | Download and tidy Go dependencies |
 | `just fmt` | Format Go files (`gofmt -w .`) |
 | `just lint` | Run `go vet ./...` (and `golangci-lint` if installed) |
+| `just test` | Run Go unit tests (`go test ./...`) |
 | `just build` | Compile `./dotdev` with version/commit `ldflags` |
 | `just install` | Build and install to `~/.local/bin/dotdev` |
 | `just openshell-build-image` | Build local `dotdev/openshell-agent:latest` base image |
