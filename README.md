@@ -62,7 +62,7 @@ dotdev rebuild                   # recreate sandbox from .dotdev.yml (volumes & 
 dotdev delete                    # remove sandbox (keeps volumes unless --volumes)
 ```
 
-Other commands: `creds set [--global|--workspace <name>]`, `creds list`, `creds remove [--workspace <name>] [--force]`, `gh config show|get|set`, `gh sign create|import|show|remove`, `config show|get|set`, `doctor`, `version`.
+Other commands: `creds set [--global|--workspace <name>]`, `creds list`, `creds remove [--workspace <name>] [--force]`, `gh config show|get|set <username|email>`, `gh sign create|import [--key <name>] [--username <name>] [--email <email>] [--global|-n <ws>]`, `gh sign show|remove [--global|-n <ws>]`, `config show|get|set`, `doctor`, `version`.
 
 ## Fork & Develop Locally
 
