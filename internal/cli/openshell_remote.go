@@ -8,6 +8,7 @@ import (
 	"os/signal"
 	"sort"
 	"strconv"
+	"strings"
 	"syscall"
 	"text/tabwriter"
 	"time"
@@ -38,6 +39,7 @@ using 'tailscale serve' (never 'tailscale funnel').`,
 
 func newOpenshellRemoteStartCmd() *cobra.Command {
 	var (
+		nameFlag          string
 		portOverride      int
 		httpsPortOverride int
 	)
@@ -53,11 +55,12 @@ func newOpenshellRemoteStartCmd() *cobra.Command {
 				return err
 			}
 
-			cfg, err := loadOpenshellConfig()
+			ws, err := resolveWorkspace(nameFlag)
 			if err != nil {
-				return fmt.Errorf("load OpenShell config: %w", err)
+				return err
 			}
-			oscli := openshell.NewClient(cfg)
+			cfg := ws.GlobCfg
+			oscli := ws.Client
 			if _, err := ensureOpenshellBinary(cmd.ErrOrStderr()); err != nil {
 				return err
 			}
@@ -73,12 +76,12 @@ func newOpenshellRemoteStartCmd() *cobra.Command {
 				return err
 			}
 
-			fmt.Fprintf(out, "Checking sandbox %s...\n", cfg.SandboxName)
-			if err := ensureSandboxRunning(ctx, oscli, cfg.SandboxName); err != nil {
+			fmt.Fprintf(out, "Checking sandbox %s...\n", ws.WSCfg.SandboxName)
+			if err := ensureSandboxRunning(ctx, oscli, ws.WSCfg.SandboxName); err != nil {
 				return err
 			}
 
-			fmt.Fprintf(out, "Starting loopback forward 127.0.0.1:%d -> %s:%d...\n", entry.Port, cfg.SandboxName, entry.Port)
+			fmt.Fprintf(out, "Starting loopback forward 127.0.0.1:%d -> %s:%d...\n", entry.Port, ws.WSCfg.SandboxName, entry.Port)
 			if err := oscli.StartForward(ctx, entry.Port); err != nil {
 				return err
 			}
@@ -93,26 +96,28 @@ func newOpenshellRemoteStartCmd() *cobra.Command {
 			if cfg.Remotes == nil {
 				cfg.Remotes = make(map[string]openshell.RemoteEntry)
 			}
-			cfg.Remotes[entry.Name] = entry
+			cfg.Remotes[remoteKeyFor(ws.Name, entry.Name)] = entry
 			if err := cfg.Save(); err != nil {
-				return fmt.Errorf("save OpenShell config: %w", err)
+				return fmt.Errorf("save config: %w", err)
 			}
 
-			fmt.Fprintf(out, "Remote access enabled for %s (tailnet-only HTTPS):\n", entry.Name)
+			fmt.Fprintf(out, "Remote access enabled for %s (workspace %q, tailnet-only HTTPS):\n", entry.Name, ws.Name)
 			fmt.Fprintf(out, "  URL:      %s\n", entry.URL)
-			fmt.Fprintf(out, "  Loopback: http://127.0.0.1:%d -> %s:%d\n", entry.Port, cfg.SandboxName, entry.Port)
+			fmt.Fprintf(out, "  Loopback: http://127.0.0.1:%d -> %s:%d\n", entry.Port, ws.WSCfg.SandboxName, entry.Port)
 			fmt.Fprintln(out, "  Note:     keep your Mac awake (e.g. `caffeinate -d`) while using it from your phone.")
 			return nil
 		},
 	}
 
+	cmd.Flags().StringVarP(&nameFlag, "name", "n", "", "Workspace name")
 	cmd.Flags().IntVar(&portOverride, "port", 0, "Override sandbox/loopback port")
 	cmd.Flags().IntVar(&httpsPortOverride, "https-port", 0, "Override Tailscale HTTPS port")
 	return cmd
 }
 
 func newOpenshellRemoteStopCmd() *cobra.Command {
-	return &cobra.Command{
+	var nameFlag string
+	cmd := &cobra.Command{
 		Use:   "stop [opencode|port|all]",
 		Short: "Stop remote access forward(s) and tailscale serve mapping(s)",
 		Args:  cobra.MaximumNArgs(1),
@@ -120,10 +125,11 @@ func newOpenshellRemoteStopCmd() *cobra.Command {
 			ctx, stopSig := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stopSig()
 
-			cfg, err := loadOpenshellConfig()
+			ws, err := resolveWorkspace(nameFlag)
 			if err != nil {
-				return fmt.Errorf("load OpenShell config: %w", err)
+				return err
 			}
+			cfg := ws.GlobCfg
 			if len(cfg.Remotes) == 0 {
 				fmt.Fprintln(cmd.OutOrStdout(), "No active remote mappings configured.")
 				return nil
@@ -134,33 +140,37 @@ func newOpenshellRemoteStopCmd() *cobra.Command {
 				target = args[0]
 			}
 			if target == "all" {
-				stopAllRemotes(ctx, cfg, cmd.OutOrStdout())
+				stopWorkspaceRemotes(ctx, cfg, ws.Name, cmd.OutOrStdout())
 				if err := cfg.Save(); err != nil {
-					return fmt.Errorf("save OpenShell config: %w", err)
+					return fmt.Errorf("save config: %w", err)
 				}
 				return nil
 			}
 
-			entry, ok := cfg.Remotes[target]
+			key := remoteKeyFor(ws.Name, target)
+			entry, ok := cfg.Remotes[key]
 			if !ok {
 				resolved, err := openshell.ResolveRemoteTarget(target, 0, 0)
 				if err != nil {
 					return err
 				}
-				entry, ok = cfg.Remotes[resolved.Name]
+				key = remoteKeyFor(ws.Name, resolved.Name)
+				entry, ok = cfg.Remotes[key]
 				if !ok {
-					return fmt.Errorf("no active remote mapping for %q", target)
+					return fmt.Errorf("no active remote mapping for %q in workspace %q", target, ws.Name)
 				}
 			}
 
-			stopOneRemote(ctx, cfg, entry, cmd.OutOrStdout())
-			delete(cfg.Remotes, entry.Name)
+			stopOneRemote(ctx, ws.WSCfg, entry, cmd.OutOrStdout())
+			delete(cfg.Remotes, key)
 			if err := cfg.Save(); err != nil {
-				return fmt.Errorf("save OpenShell config: %w", err)
+				return fmt.Errorf("save config: %w", err)
 			}
 			return nil
 		},
 	}
+	cmd.Flags().StringVarP(&nameFlag, "name", "n", "", "Workspace name")
+	return cmd
 }
 
 func newOpenshellRemoteStatusCmd() *cobra.Command {
@@ -171,10 +181,10 @@ func newOpenshellRemoteStatusCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cfg, err := loadOpenshellConfig()
 			if err != nil {
-				return fmt.Errorf("load OpenShell config: %w", err)
+				return fmt.Errorf("load config: %w", err)
 			}
 			if len(cfg.Remotes) == 0 {
-				fmt.Fprintln(cmd.OutOrStdout(), "No active remote mappings. Run `dotdev openshell remote start opencode` (or a port).")
+				fmt.Fprintln(cmd.OutOrStdout(), "No active remote mappings. Run `dotdev remote start opencode` (or a port).")
 				return nil
 			}
 
@@ -184,30 +194,36 @@ func newOpenshellRemoteStatusCmd() *cobra.Command {
 			}
 			sort.Strings(names)
 
-			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-			fmt.Fprintln(tw, "NAME\tLOOPBACK\tHTTPS PORT\tTAILNET URL")
+			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
+			fmt.Fprintln(tw, "WORKSPACE:NAME\tLOOPBACK\tHTTPS PORT\tTAILNET URL")
 			for _, name := range names {
 				r := cfg.Remotes[name]
 				url := r.URL
 				if url == "" {
 					url = "-"
 				}
-				fmt.Fprintf(tw, "%s\t127.0.0.1:%d\t%d\t%s\n", r.Name, r.Port, r.HTTPSPort, url)
+				fmt.Fprintf(tw, "%s\t127.0.0.1:%d\t%d\t%s\n", name, r.Port, r.HTTPSPort, url)
 			}
 			return tw.Flush()
 		},
 	}
 }
 
-func stopAllRemotes(ctx context.Context, cfg *openshell.Config, out io.Writer) {
+func stopWorkspaceRemotes(ctx context.Context, cfg *openshell.Config, workspace string, out io.Writer) {
+	prefix := workspace + ":"
 	names := make([]string, 0, len(cfg.Remotes))
-	for name := range cfg.Remotes {
-		names = append(names, name)
+	for key := range cfg.Remotes {
+		if strings.HasPrefix(key, prefix) || key == workspace {
+			names = append(names, key)
+		}
 	}
 	sort.Strings(names)
-	for _, name := range names {
-		stopOneRemote(ctx, cfg, cfg.Remotes[name], out)
-		delete(cfg.Remotes, name)
+	wsCfg := *cfg
+	wsCfg.WorkspaceName = workspace
+	wsCfg.SandboxName = openshell.SandboxNameFor(workspace)
+	for _, key := range names {
+		stopOneRemote(ctx, &wsCfg, cfg.Remotes[key], out)
+		delete(cfg.Remotes, key)
 	}
 }
 
@@ -251,6 +267,7 @@ func detectOpencodeServicePort(ctx context.Context, oscli *openshell.Client, wor
 
 func newOpenshellAgentCmd() *cobra.Command {
 	var (
+		nameFlag          string
 		remote            bool
 		portOverride      int
 		httpsPortOverride int
@@ -260,14 +277,14 @@ func newOpenshellAgentCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "agent [flags] <opencode|agy|copilot> [-- extra-args...]",
-		Short: "Run an agent CLI (or start remote access with --remote) inside the OpenShell sandbox",
+		Short: "Run an agent CLI (or start remote access with --remote) inside the workspace sandbox",
 		Long: `Runs an agent CLI interactively in /workspace by default:
-  dotdev openshell agent opencode
-  dotdev openshell agent agy
-  dotdev openshell agent copilot
+  dotdev agent opencode
+  dotdev agent agy
+  dotdev agent copilot
 
 With --remote (placed before the agent name; supported for opencode only):
-  dotdev openshell agent --remote opencode   # opencode background service + Tailscale HTTPS (:8443) + native pair QR`,
+  dotdev agent --remote opencode   # opencode background service + Tailscale HTTPS (:8443) + native pair QR`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			target := args[0]
@@ -281,17 +298,18 @@ With --remote (placed before the agent name; supported for opencode only):
 			ctx, stopSig := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stopSig()
 
-			cfg, err := loadOpenshellConfig()
+			ws, err := resolveWorkspace(nameFlag)
 			if err != nil {
-				return fmt.Errorf("load OpenShell config: %w", err)
+				return err
 			}
-			oscli := openshell.NewClient(cfg)
+			cfg := ws.GlobCfg
+			oscli := ws.Client
 			if _, err := ensureOpenshellBinary(cmd.ErrOrStderr()); err != nil {
 				return err
 			}
 
 			out := cmd.OutOrStdout()
-			if err := ensureSandboxRunning(ctx, oscli, cfg.SandboxName); err != nil {
+			if err := ensureSandboxRunning(ctx, oscli, ws.WSCfg.SandboxName); err != nil {
 				return err
 			}
 
@@ -313,7 +331,7 @@ With --remote (placed before the agent name; supported for opencode only):
 			}
 
 			if target != "opencode" {
-				return fmt.Errorf("--remote is only supported for opencode; run `dotdev openshell agent %s` for the CLI or `dotdev openshell remote start <port>` for a custom web port", target)
+				return fmt.Errorf("--remote is only supported for opencode; run `dotdev agent %s` for the CLI or `dotdev remote start <port>` for a custom web port", target)
 			}
 
 			entry, err := openshell.ResolveRemoteTarget(target, portOverride, httpsPortOverride)
@@ -346,7 +364,7 @@ With --remote (placed before the agent name; supported for opencode only):
 				if err != nil {
 					return err
 				}
-				fmt.Fprintf(out, "Starting loopback forward 127.0.0.1:%d -> %s:%d...\n", servicePort, cfg.SandboxName, servicePort)
+				fmt.Fprintf(out, "Starting loopback forward 127.0.0.1:%d -> %s:%d...\n", servicePort, ws.WSCfg.SandboxName, servicePort)
 				if err := oscli.StartForward(ctx, servicePort); err != nil {
 					return err
 				}
@@ -360,9 +378,11 @@ With --remote (placed before the agent name; supported for opencode only):
 				if cfg.Remotes == nil {
 					cfg.Remotes = make(map[string]openshell.RemoteEntry)
 				}
-				cfg.Remotes[entry.Name] = entry
+				cfg.Remotes[remoteKeyFor(ws.Name, entry.Name)] = entry
 				if err := cfg.Save(); err != nil {
-					return fmt.Errorf("save OpenShell config: %w", err)
+					_ = openshell.TailscaleServeStop(ctx, tsBin, entry.HTTPSPort)
+					_ = oscli.StopForward(ctx, servicePort)
+					return fmt.Errorf("save config: %w", err)
 				}
 
 				fmt.Fprintf(out, "\n  Tailnet URL: %s\n", entry.URL)
@@ -381,16 +401,17 @@ With --remote (placed before the agent name; supported for opencode only):
 				if pairCode != 0 {
 					return &exitError{code: pairCode}
 				}
-				fmt.Fprintf(out, "\nTo stop later: dotdev openshell remote stop %s\n", entry.Name)
+				fmt.Fprintf(out, "\nTo stop later: dotdev remote stop -n %s %s\n", ws.Name, entry.Name)
 				return nil
 			}
 
-			fmt.Fprintf(out, "OpenCode background service is running at http://127.0.0.1:%d inside %s.\n", servicePort, cfg.SandboxName)
+			fmt.Fprintf(out, "OpenCode background service is running at http://127.0.0.1:%d inside %s.\n", servicePort, ws.WSCfg.SandboxName)
 			return nil
 		},
 	}
 
 	cmd.Flags().SetInterspersed(false)
+	cmd.Flags().StringVarP(&nameFlag, "name", "n", "", "Workspace name")
 	cmd.Flags().BoolVar(&remote, "remote", false, "Start remote web/mobile access (opencode via Tailscale)")
 	cmd.Flags().IntVar(&portOverride, "port", 0, "Override sandbox/loopback port with --remote opencode (default: 4096)")
 	cmd.Flags().IntVar(&httpsPortOverride, "https-port", 0, "Override Tailscale HTTPS port with --remote opencode (default: 8443)")

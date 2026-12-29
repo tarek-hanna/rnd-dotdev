@@ -178,21 +178,6 @@ func TestGenerateYAMLAndTOML(t *testing.T) {
 		AllowHosts: []string{"openrouter.ai"},
 	}
 
-	compose := GenerateComposeYAML(cfg)
-	var composeParsed map[string]any
-	if err := yaml.Unmarshal([]byte(compose), &composeParsed); err != nil {
-		t.Fatalf("compose YAML invalid: %v\n%s", err, compose)
-	}
-	if !strings.Contains(compose, "127.0.0.1:18080:8080") {
-		t.Fatalf("compose YAML missing loopback port binding:\n%s", compose)
-	}
-	if !strings.Contains(compose, "/var/run/docker.sock:/var/run/docker.sock") {
-		t.Fatalf("compose YAML missing docker socket mount:\n%s", compose)
-	}
-	if !strings.Contains(compose, "./gateway.toml:/etc/openshell/gateway.toml:ro") {
-		t.Fatalf("compose YAML missing gateway.toml mount:\n%s", compose)
-	}
-
 	toml := GenerateGatewayTOML(cfg)
 	if !strings.Contains(toml, "[openshell]\nversion = 2") {
 		t.Fatalf("gateway.toml missing [openshell] version = 2:\n%s", toml)
@@ -203,10 +188,14 @@ func TestGenerateYAMLAndTOML(t *testing.T) {
 	if !strings.Contains(toml, `compute_drivers = ["docker"]`) {
 		t.Fatalf("gateway.toml missing docker compute_drivers:\n%s", toml)
 	}
-	if !strings.Contains(toml, `[openshell.driver.docker]`) || !strings.Contains(toml, `socket_path = "unix://`) {
-		t.Fatalf("gateway.toml missing [openshell.driver.docker] socket_path:\n%s", toml)
+	if !strings.Contains(toml, `[openshell.drivers.docker]`) || !strings.Contains(toml, `socket_path = "unix://`) {
+		t.Fatalf("gateway.toml missing [openshell.drivers.docker] socket_path:\n%s", toml)
+	}
+	if !strings.Contains(toml, `allow_driver_config = true`) {
+		t.Fatalf("gateway.toml missing allow_driver_config = true:\n%s", toml)
 	}
 
+	cfg.ExtraBinaries = []string{"/home/agent/.local/go/bin/go", "/usr/bin/curl"}
 	policy := GeneratePolicyYAML(cfg)
 	var policyParsed map[string]any
 	if err := yaml.Unmarshal([]byte(policy), &policyParsed); err != nil {
@@ -218,6 +207,7 @@ func TestGenerateYAMLAndTOML(t *testing.T) {
 		"network_policies:",
 		"openrouter.ai",
 		"registry.npmjs.org",
+		"/home/agent/.local/go/bin/go",
 		"/workspace",
 		"/home/agent",
 		`run_as_user: "1000"`,
@@ -225,6 +215,9 @@ func TestGenerateYAMLAndTOML(t *testing.T) {
 		if !strings.Contains(policy, want) {
 			t.Fatalf("policy YAML missing %q:\n%s", want, policy)
 		}
+	}
+	if strings.Count(policy, "/usr/bin/curl") != 1 {
+		t.Fatalf("expected deduplicated /usr/bin/curl in policy YAML:\n%s", policy)
 	}
 }
 
@@ -235,7 +228,7 @@ func TestWriteBootstrapFilesTo(t *testing.T) {
 		t.Fatalf("WriteBootstrapFilesTo failed: %v", err)
 	}
 
-	for _, name := range []string{"config.json", "docker-compose.yml", "gateway.toml", "policy.yaml"} {
+	for _, name := range []string{"config.json", "gateway.toml", "policy.yaml"} {
 		info, err := os.Stat(filepath.Join(dir, name))
 		if err != nil {
 			t.Fatalf("expected %s to exist: %v", name, err)
@@ -294,11 +287,14 @@ func TestGetSetValue(t *testing.T) {
 		{"allow_registries", "maybe"},
 		{"allow_hosts", "https://example.com"},
 		{"allow_hosts", "example.com/path"},
+		{"image", "--bad"},
 		{"image", "bad image"},
 		{"image", "bad\nimage"},
 		{"image", ""},
 		{"workspace_volume", ""},
+		{"workspace_volume", "-vol"},
 		{"sandbox_name", "has space"},
+		{"sandbox_name", "-sb"},
 		{"unknown_key", "val"},
 	}
 	for _, tc := range invalidCases {
@@ -309,5 +305,62 @@ func TestGetSetValue(t *testing.T) {
 
 	if _, err := cfg.GetValue("unknown_key"); err == nil {
 		t.Error("GetValue(unknown_key) expected error, got nil")
+	}
+}
+
+func TestWorkspaceConfigDirAndForWorkspace(t *testing.T) {
+	for _, bad := range []string{"", "   ", "a/b", `a\b`, "..", "../escape"} {
+		if _, err := WorkspaceConfigDir(bad); err == nil {
+			t.Errorf("WorkspaceConfigDir(%q) expected error, got nil", bad)
+		}
+	}
+	dir, err := WorkspaceConfigDir("work-a")
+	if err != nil {
+		t.Fatalf("WorkspaceConfigDir(work-a) failed: %v", err)
+	}
+	if !strings.HasSuffix(dir, filepath.Join("workspaces", "work-a")) {
+		t.Fatalf("unexpected WorkspaceConfigDir = %q", dir)
+	}
+
+	glob := DefaultConfig()
+	glob.AllowRegistries = false
+	extraBins := []string{"/home/agent/.local/go/bin/go"}
+	ws := glob.ForWorkspace("work-a", "custom/base:1", []string{"  API.NuGet.Org  ", "github.com"}, true, extraBins)
+	extraBins[0] = "/mutated"
+
+	if ws.WorkspaceName != "work-a" || ws.SandboxName != "dotdev-work-a" {
+		t.Fatalf("unexpected workspace naming: %+v", ws)
+	}
+	if ws.ProjectsVolume != "dotdev-work-a-projects" || ws.ConfigVolume != "dotdev-work-a-config" {
+		t.Fatalf("unexpected volumes: %s, %s", ws.ProjectsVolume, ws.ConfigVolume)
+	}
+	if ws.Image != "custom/base:1" {
+		t.Fatalf("Image = %q, want custom/base:1", ws.Image)
+	}
+	if !ws.AllowRegistries {
+		t.Fatal("expected AllowRegistries OR semantics to yield true")
+	}
+	if ws.ExtraBinaries[0] != "/home/agent/.local/go/bin/go" {
+		t.Fatalf("ExtraBinaries was aliased: %v", ws.ExtraBinaries)
+	}
+	ghCount := 0
+	foundNuGet := false
+	for _, h := range ws.AllowHosts {
+		if h == "github.com" {
+			ghCount++
+		}
+		if h == "api.nuget.org" {
+			foundNuGet = true
+		}
+	}
+	if !foundNuGet {
+		t.Fatalf("expected normalized api.nuget.org in %v", ws.AllowHosts)
+	}
+	if ghCount != 1 {
+		t.Fatalf("expected exact deduplicated github.com once in %v (got %d)", ws.AllowHosts, ghCount)
+	}
+	polPath, err := ws.ActivePolicyPath()
+	if err != nil || !strings.HasSuffix(polPath, filepath.Join("workspaces", "work-a", "policy.yaml")) {
+		t.Fatalf("ActivePolicyPath = (%q, %v)", polPath, err)
 	}
 }

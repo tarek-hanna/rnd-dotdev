@@ -12,16 +12,12 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
-	"strconv"
 	"strings"
-	"syscall"
-	"time"
 
-	dockerclient "github.com/docker/docker/client"
+	"gopkg.in/yaml.v3"
 )
 
-// Client wraps host interactions with the `openshell` CLI, Docker Compose,
-// and the local Docker Engine API.
+// Client wraps host interactions with the `openshell` CLI and Docker CLI.
 type Client struct {
 	cfg *Config
 }
@@ -274,17 +270,16 @@ func PullDockerImage(ctx context.Context, imageTag string, out io.Writer) error 
 	return nil
 }
 
-// CheckDockerImage checks whether imageTag exists locally in Docker.
+// CheckDockerImage checks whether imageTag exists locally in Docker using the Docker CLI.
 func CheckDockerImage(ctx context.Context, imageTag string) (bool, error) {
-	cli, err := dockerclient.NewClientWithOpts(dockerclient.FromEnv, dockerclient.WithAPIVersionNegotiation())
+	dockerBin, err := exec.LookPath("docker")
 	if err != nil {
-		return false, fmt.Errorf("create docker client: %w", err)
+		return false, fmt.Errorf("docker CLI not found in PATH: %w", err)
 	}
-	defer func() { _ = cli.Close() }()
-
-	_, _, err = cli.ImageInspectWithRaw(ctx, imageTag)
-	if err != nil {
-		if dockerclient.IsErrNotFound(err) {
+	cmd := exec.CommandContext(ctx, dockerBin, "image", "inspect", imageTag)
+	if err := cmd.Run(); err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
 			return false, nil
 		}
 		return false, fmt.Errorf("inspect docker image %s: %w", imageTag, err)
@@ -322,147 +317,114 @@ func LookPathGateway() (string, error) {
 	return "", fmt.Errorf("openshell-gateway binary not found in PATH")
 }
 
-// GatewayUp starts the OpenShell gateway locally using the native `openshell-gateway`
-// binary when installed (avoiding unavailable container images), or falls back to
-// Docker Compose if the native binary is absent.
+// GatewayUp ensures the Homebrew-managed mTLS OpenShell gateway is started.
 func (c *Client) GatewayUp(ctx context.Context) error {
-	if gwBin, err := LookPathGateway(); err == nil {
-		return c.startNativeGateway(ctx, gwBin)
+	if _, err := c.GatewayStatus(ctx); err == nil {
+		return nil
 	}
-	composePath, err := ComposePath()
+	brewBin, err := exec.LookPath("brew")
 	if err != nil {
-		return err
+		return fmt.Errorf("OpenShell gateway is not reachable and Homebrew was not found to start `sh.brew.openshell`")
 	}
-	cmd := exec.CommandContext(ctx, "docker", "compose", "-f", composePath, "up", "-d")
-	var stderr bytes.Buffer
-	cmd.Stdout = &stderr
-	cmd.Stderr = &stderr
+	var cmd *exec.Cmd
+	if isAppleSiliconMac() && runtime.GOARCH == "amd64" {
+		if _, err := os.Stat("/opt/homebrew/bin/brew"); err == nil {
+			cmd = exec.CommandContext(ctx, "arch", "-arm64", "/opt/homebrew/bin/brew", "services", "start", "openshell")
+		}
+	}
+	if cmd == nil {
+		cmd = exec.CommandContext(ctx, brewBin, "services", "start", "openshell")
+	}
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("start openshell gateway (%s): %w: %s", composePath, err, strings.TrimSpace(stderr.String()))
+		return fmt.Errorf("start Homebrew openshell gateway: %w: %s", err, strings.TrimSpace(out.String()))
 	}
 	return nil
 }
 
-func (c *Client) startNativeGateway(ctx context.Context, gwBin string) error {
-	dir, err := ConfigDir()
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("create openshell config directory: %w", err)
-	}
-	logPath := filepath.Join(dir, "gateway.log")
-	pidPath := filepath.Join(dir, "gateway.pid")
-
-	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		return fmt.Errorf("open gateway log %s: %w", logPath, err)
-	}
-	defer logFile.Close()
-
-	port := c.cfg.GatewayPort
-	if port <= 0 {
-		port = DefaultGatewayPort
-	}
-	args := []string{
-		"--bind-address", "127.0.0.1",
-		"--port", strconv.Itoa(port),
-		"--compute-driver", "docker",
-		"--disable-tls",
-		"--log-level", "info",
-	}
-	if gwTOML, err := GatewayTOMLPath(); err == nil {
-		if _, statErr := os.Stat(gwTOML); statErr == nil {
-			args = append(args, "--config", gwTOML)
-		}
-	}
-	cmd := exec.Command(gwBin, args...)
-	cmd.Stdout = logFile
-	cmd.Stderr = logFile
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("start native openshell-gateway (%s): %w", gwBin, err)
-	}
-	if err := os.WriteFile(pidPath, []byte(strconv.Itoa(cmd.Process.Pid)+"\n"), 0o600); err != nil {
-		return fmt.Errorf("write gateway pid file %s: %w", pidPath, err)
-	}
-	_ = cmd.Process.Release()
-
-	// Wait briefly for the gateway TCP listener to come up.
-	addr := fmt.Sprintf("127.0.0.1:%d", port)
-	deadline := time.Now().Add(10 * time.Second)
-	ready := false
-	for time.Now().Before(deadline) {
-		conn, dialErr := net.DialTimeout("tcp", addr, 250*time.Millisecond)
-		if dialErr == nil {
-			_ = conn.Close()
-			ready = true
-			break
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(250 * time.Millisecond):
-		}
-	}
-	if !ready {
-		detail := tailFile(logPath, 20)
-		if detail != "" {
-			return fmt.Errorf("openshell-gateway did not start listening on %s within 10s (log: %s):\n%s", addr, logPath, detail)
-		}
-		return fmt.Errorf("openshell-gateway did not start listening on %s within 10s (check %s)", addr, logPath)
-	}
-
-	// Register the local plaintext gateway endpoint with the openshell CLI.
-	if bin, err := LookPath(); err == nil {
-		endpoint := fmt.Sprintf("http://127.0.0.1:%d", port)
-		addCmd := exec.CommandContext(ctx, bin, "gateway", "add", endpoint, "--local", "--name", "dotdev")
-		_ = addCmd.Run()
-		selCmd := exec.CommandContext(ctx, bin, "gateway", "select", "dotdev")
-		_ = selCmd.Run()
-	}
-	return nil
-}
-
-func tailFile(path string, maxLines int) string {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return ""
-	}
-	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
-	if len(lines) > maxLines {
-		lines = lines[len(lines)-maxLines:]
-	}
-	return strings.TrimSpace(strings.Join(lines, "\n"))
-}
-
-// GatewayDown stops the native OpenShell gateway process (if running) or the Compose stack.
+// GatewayDown stops the Homebrew-managed OpenShell gateway service.
 func (c *Client) GatewayDown(ctx context.Context) error {
-	dir, err := ConfigDir()
-	if err == nil {
-		pidPath := filepath.Join(dir, "gateway.pid")
-		if data, readErr := os.ReadFile(pidPath); readErr == nil {
-			if pid, convErr := strconv.Atoi(strings.TrimSpace(string(data))); convErr == nil && pid > 0 {
-				if proc, findErr := os.FindProcess(pid); findErr == nil {
-					_ = proc.Signal(syscall.SIGTERM)
-				}
-			}
-			_ = os.Remove(pidPath)
-			return nil
+	brewBin, err := exec.LookPath("brew")
+	if err != nil {
+		return nil
+	}
+	var cmd *exec.Cmd
+	if isAppleSiliconMac() && runtime.GOARCH == "amd64" {
+		if _, err := os.Stat("/opt/homebrew/bin/brew"); err == nil {
+			cmd = exec.CommandContext(ctx, "arch", "-arm64", "/opt/homebrew/bin/brew", "services", "stop", "openshell")
 		}
 	}
-	composePath, err := ComposePath()
-	if err != nil {
-		return err
+	if cmd == nil {
+		cmd = exec.CommandContext(ctx, brewBin, "services", "stop", "openshell")
 	}
-	cmd := exec.CommandContext(ctx, "docker", "compose", "-f", composePath, "down")
-	var stderr bytes.Buffer
-	cmd.Stdout = &stderr
-	cmd.Stderr = &stderr
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("stop openshell gateway (%s): %w: %s", composePath, err, strings.TrimSpace(stderr.String()))
+		return fmt.Errorf("stop Homebrew openshell gateway: %w: %s", err, strings.TrimSpace(out.String()))
 	}
 	return nil
+}
+
+// DoctorCheck represents a single prerequisite verification result.
+type DoctorCheck struct {
+	Name   string
+	OK     bool
+	Detail string
+}
+
+// RunDoctorChecks verifies the host prerequisites for dotdev v2.
+func (c *Client) RunDoctorChecks(ctx context.Context) []DoctorCheck {
+	checks := make([]DoctorCheck, 0, 5)
+
+	if dockerBin, err := exec.LookPath("docker"); err != nil {
+		checks = append(checks, DoctorCheck{Name: "docker CLI", OK: false, Detail: "not found in PATH"})
+	} else {
+		cmd := exec.CommandContext(ctx, dockerBin, "info", "--format", "{{.ServerVersion}}")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			checks = append(checks, DoctorCheck{Name: "Docker Desktop", OK: false, Detail: "daemon not reachable"})
+		} else {
+			checks = append(checks, DoctorCheck{Name: "Docker Desktop", OK: true, Detail: "running (v" + strings.TrimSpace(string(out)) + ")"})
+		}
+	}
+
+	if bin, err := LookPath(); err != nil {
+		checks = append(checks, DoctorCheck{Name: "openshell CLI", OK: false, Detail: "not installed (run `dotdev init`)"})
+	} else {
+		checks = append(checks, DoctorCheck{Name: "openshell CLI", OK: true, Detail: bin})
+	}
+
+	if home, err := os.UserHomeDir(); err == nil {
+		driverPath := filepath.Join(home, ".local", "libexec", "openshell", "openshell-driver-docker")
+		if _, statErr := os.Stat(driverPath); statErr == nil {
+			checks = append(checks, DoctorCheck{Name: "openshell-driver-docker", OK: true, Detail: driverPath})
+		} else {
+			checks = append(checks, DoctorCheck{Name: "openshell-driver-docker", OK: false, Detail: "missing at " + driverPath + " (run `dotdev init`)"})
+		}
+	}
+
+	if _, err := c.GatewayStatus(ctx); err != nil {
+		checks = append(checks, DoctorCheck{Name: "OpenShell gateway (mTLS)", OK: false, Detail: "unreachable (ensure Docker Desktop host networking is enabled and run `brew services restart openshell`)"})
+	} else {
+		checks = append(checks, DoctorCheck{Name: "OpenShell gateway (mTLS)", OK: true, Detail: "reachable"})
+	}
+
+	gwCfgPath := "/opt/homebrew/var/openshell/gateway.toml"
+	if data, err := os.ReadFile(gwCfgPath); err == nil {
+		text := string(data)
+		if strings.Contains(text, "[openshell.drivers.docker]") && strings.Contains(text, "allow_driver_config = true") {
+			checks = append(checks, DoctorCheck{Name: "allow_driver_config", OK: true, Detail: gwCfgPath})
+		} else {
+			checks = append(checks, DoctorCheck{Name: "allow_driver_config", OK: false, Detail: "add `[openshell.drivers.docker]` + `allow_driver_config = true` to " + gwCfgPath + " and run `brew services restart openshell`"})
+		}
+	} else {
+		checks = append(checks, DoctorCheck{Name: "allow_driver_config", OK: false, Detail: "could not inspect " + gwCfgPath})
+	}
+
+	return checks
 }
 
 // GatewayStatus runs `openshell status` and returns its trimmed output.
@@ -533,12 +495,17 @@ func (c *Client) EnsurePersistentVolumes(ctx context.Context) error {
 		if vol == "" {
 			continue
 		}
-		cmd := exec.CommandContext(ctx, dockerBin, "volume", "create",
+		args := []string{
+			"volume", "create",
 			"--label", "openshell.ai/sandbox-attachable=true",
 			"--label", "openshell.ai/sandbox-attachable-workspace=default",
 			"--label", "com.dotdev.managed=true",
-			vol,
-		)
+		}
+		if ws := strings.TrimSpace(c.cfg.WorkspaceName); ws != "" {
+			args = append(args, "--label", "com.dotdev.workspace="+ws)
+		}
+		args = append(args, vol)
+		cmd := exec.CommandContext(ctx, dockerBin, args...)
 		var out bytes.Buffer
 		cmd.Stdout = &out
 		cmd.Stderr = &out
@@ -558,7 +525,7 @@ func (c *Client) CreateSandbox(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	policyPath, err := PolicyPath()
+	policyPath, err := c.cfg.ActivePolicyPath()
 	if err != nil {
 		return err
 	}
@@ -639,10 +606,13 @@ link_dir() {
     if [ -z "${entries}" ]; then
       rmdir "${dst}"
       ln -s "${src}" "${dst}"
-    elif [ "${entries}" = "AGENTS.md" ] && [ -L "${dst}/AGENTS.md" ]; then
+    elif [ "${entries}" = "AGENTS.md" ] && [ -L "${dst}/AGENTS.md" ] && [ "$(readlink "${dst}/AGENTS.md")" = "/etc/dotdev/AGENT_CONTEXT.md" ]; then
       rm -f "${dst}/AGENTS.md"
       rmdir "${dst}"
       ln -s "${src}" "${dst}"
+    else
+      echo "ERROR: ${dst} is non-empty and cannot be linked to persistent path ${src}." >&2
+      exit 1
     fi
   elif [ ! -e "${dst}" ]; then
     ln -s "${src}" "${dst}"
@@ -661,9 +631,16 @@ link_dir /workspace/config/gemini /home/agent/.gemini
 link_dir /workspace/config/copilot /home/agent/.copilot
 
 if [ -f /etc/dotdev/AGENT_CONTEXT.md ]; then
-  ln -sf /etc/dotdev/AGENT_CONTEXT.md /workspace/config/opencode/AGENTS.md
-  ln -sf /etc/dotdev/AGENT_CONTEXT.md /workspace/config/gemini/AGENTS.md
-  ln -sf /etc/dotdev/AGENT_CONTEXT.md /workspace/config/copilot/AGENTS.md
+  for target in \
+    /workspace/config/opencode/AGENTS.md \
+    /workspace/config/gemini/AGENTS.md \
+    /workspace/config/copilot/AGENTS.md; do
+    if [ ! -e "${target}" ] && [ ! -L "${target}" ]; then
+      ln -s /etc/dotdev/AGENT_CONTEXT.md "${target}"
+    elif [ -L "${target}" ] && [ "$(readlink "${target}")" = "/etc/dotdev/AGENT_CONTEXT.md" ]; then
+      ln -sfn /etc/dotdev/AGENT_CONTEXT.md "${target}"
+    fi
+  done
 fi
 
 if ! command -v opencode >/dev/null 2>&1; then
@@ -706,7 +683,7 @@ func (c *Client) ApplyPolicy(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	policyPath, err := PolicyPath()
+	policyPath, err := c.cfg.ActivePolicyPath()
 	if err != nil {
 		return err
 	}
@@ -767,13 +744,20 @@ func (c *Client) DeleteSandbox(ctx context.Context, removeVolume bool) error {
 		return fmt.Errorf("delete openshell sandbox %s: %w: %s", c.cfg.SandboxName, err, strings.TrimSpace(out.String()))
 	}
 	if removeVolume {
-		if dockerBin, err := exec.LookPath("docker"); err == nil {
-			for _, vol := range []string{c.cfg.ProjectsVolume, c.cfg.ConfigVolume} {
-				if vol == "" {
-					continue
-				}
-				rmCmd := exec.CommandContext(ctx, dockerBin, "volume", "rm", "-f", vol)
-				_ = rmCmd.Run()
+		dockerBin, err := exec.LookPath("docker")
+		if err != nil {
+			return fmt.Errorf("docker CLI not found in PATH to remove volumes: %w", err)
+		}
+		for _, vol := range []string{c.cfg.ProjectsVolume, c.cfg.ConfigVolume} {
+			if vol == "" {
+				continue
+			}
+			rmCmd := exec.CommandContext(ctx, dockerBin, "volume", "rm", "-f", vol)
+			var rmOut bytes.Buffer
+			rmCmd.Stdout = &rmOut
+			rmCmd.Stderr = &rmOut
+			if err := rmCmd.Run(); err != nil {
+				return fmt.Errorf("remove docker volume %s: %w: %s", vol, err, strings.TrimSpace(rmOut.String()))
 			}
 		}
 	}
@@ -889,37 +873,56 @@ func ensureProviderProfile(ctx context.Context, bin, name, providerType, key str
 }
 
 func buildProfileYAML(id, displayName, desc, category string, inference bool, credName string, envVars, hosts []string) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "id: %s\n", id)
-	fmt.Fprintf(&b, "display_name: %s\n", displayName)
-	fmt.Fprintf(&b, "description: %s\n", desc)
-	fmt.Fprintf(&b, "category: %s\n", category)
-	if inference {
-		b.WriteString("inference_capable: true\n")
-	}
-	b.WriteString("credentials:\n")
-	fmt.Fprintf(&b, "  - name: %s\n", credName)
-	fmt.Fprintf(&b, "    description: %s credential\n", displayName)
-	fmt.Fprintf(&b, "    env_vars: [%s]\n", strings.Join(envVars, ", "))
-	b.WriteString("    required: true\n")
-	b.WriteString("    auth_style: bearer\n")
-	b.WriteString("    header_name: authorization\n")
-	b.WriteString("discovery:\n")
-	fmt.Fprintf(&b, "  credentials: [%s]\n", credName)
-	b.WriteString("endpoints:\n")
+	endpoints := make([]map[string]any, 0, len(hosts))
 	for _, h := range hosts {
-		fmt.Fprintf(&b, "  - host: %s\n", h)
-		b.WriteString("    port: 443\n")
-		b.WriteString("    protocol: rest\n")
-		b.WriteString("    access: read-write\n")
-		b.WriteString("    enforcement: enforce\n")
+		endpoints = append(endpoints, map[string]any{
+			"host":        h,
+			"port":        443,
+			"protocol":    "rest",
+			"access":      "read-write",
+			"enforcement": "enforce",
+		})
 	}
-	return b.String()
+	doc := map[string]any{
+		"id":           id,
+		"display_name": displayName,
+		"description":  desc,
+		"category":     category,
+		"credentials": []map[string]any{
+			{
+				"name":        credName,
+				"description": displayName + " credential",
+				"env_vars":    envVars,
+				"required":    true,
+				"auth_style":  "bearer",
+				"header_name": "authorization",
+			},
+		},
+		"discovery": map[string]any{
+			"credentials": []string{credName},
+		},
+		"endpoints": endpoints,
+	}
+	if inference {
+		doc["inference_capable"] = true
+	}
+	out, err := yaml.Marshal(doc)
+	if err != nil {
+		return ""
+	}
+	return string(out)
 }
 
-// providerForKey maps a credential env var key to an OpenShell provider name and type.
-func providerForKey(key string) (name string, providerType string) {
-	switch strings.ToUpper(strings.TrimSpace(key)) {
+// ProviderNameFor maps a credential env var key and optional workspace name
+// to an OpenShell provider name and type. Empty workspace means --global.
+func ProviderNameFor(key, workspace string) (name string, providerType string) {
+	ws := strings.TrimSpace(workspace)
+	upper := strings.ToUpper(strings.TrimSpace(key))
+	if ws != "" {
+		cleanKey := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(key), "_", "-"))
+		return "dotdev-ws-" + ws + "-" + cleanKey, "generic"
+	}
+	switch upper {
 	case "OPENROUTER_API_KEY":
 		return "openrouter", "openrouter"
 	case "GH_TOKEN", "GITHUB_TOKEN":
@@ -930,11 +933,42 @@ func providerForKey(key string) (name string, providerType string) {
 	}
 }
 
-// SetCredential registers a credential in OpenShell's gateway provider store
-// and attaches it strictly to this sandbox (never shared with other sandboxes).
-// The secret value is passed exclusively via environment variable (`--credential <KEY>`)
-// and never as a CLI flag value or written to disk.
+// providerForKey maps a credential env var key to a global OpenShell provider name and type.
+func providerForKey(key string) (name string, providerType string) {
+	return ProviderNameFor(key, "")
+}
+
+// BuildLayeredImage builds a workspace-specific image tag by layering apt packages
+// on top of baseImage using the Docker CLI (no Docker SDK dependency).
+func BuildLayeredImage(ctx context.Context, tag, dockerfileContent string) error {
+	dockerBin, err := exec.LookPath("docker")
+	if err != nil {
+		return fmt.Errorf("docker CLI not found in PATH: %w", err)
+	}
+	cmd := exec.CommandContext(ctx, dockerBin, "build", "-t", tag, "-")
+	cmd.Stdin = strings.NewReader(dockerfileContent)
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("docker build %s: %w: %s", tag, err, strings.TrimSpace(out.String()))
+	}
+	return nil
+}
+
+// SetCredential registers a global credential in OpenShell's gateway provider store
+// and attaches it to this sandbox (never shared with other sandboxes unless they attach it).
 func (c *Client) SetCredential(ctx context.Context, key, value string, allowHosts []string) error {
+	return c.setCredentialScoped(ctx, key, value, "", allowHosts)
+}
+
+// SetWorkspaceCredential registers a workspace-namespaced credential provider
+// (`dotdev-ws-<workspace>-<key>`) so multiple workspaces never collide.
+func (c *Client) SetWorkspaceCredential(ctx context.Context, workspace, key, value string, allowHosts []string) error {
+	return c.setCredentialScoped(ctx, key, value, workspace, allowHosts)
+}
+
+func (c *Client) setCredentialScoped(ctx context.Context, key, value, workspace string, allowHosts []string) error {
 	if err := ValidateCredKey(key); err != nil {
 		return err
 	}
@@ -951,7 +985,7 @@ func (c *Client) SetCredential(ctx context.Context, key, value string, allowHost
 		return err
 	}
 
-	pName, pType := providerForKey(key)
+	pName, pType := ProviderNameFor(key, workspace)
 	if err := ensureProviderProfile(ctx, bin, pName, pType, key, allowHosts); err != nil {
 		return err
 	}
@@ -997,8 +1031,17 @@ func (c *Client) SetCredential(ctx context.Context, key, value string, allowHost
 	return nil
 }
 
-// RemoveCredential detaches the credential's provider from this sandbox and deletes it from OpenShell.
+// RemoveCredential detaches the global credential's provider from this sandbox and deletes it from OpenShell.
 func (c *Client) RemoveCredential(ctx context.Context, key string) error {
+	return c.removeCredentialScoped(ctx, key, "")
+}
+
+// RemoveWorkspaceCredential detaches and deletes a workspace-namespaced credential provider.
+func (c *Client) RemoveWorkspaceCredential(ctx context.Context, workspace, key string) error {
+	return c.removeCredentialScoped(ctx, key, workspace)
+}
+
+func (c *Client) removeCredentialScoped(ctx context.Context, key, workspace string) error {
 	if err := ValidateCredKey(key); err != nil {
 		return err
 	}
@@ -1006,7 +1049,7 @@ func (c *Client) RemoveCredential(ctx context.Context, key string) error {
 	if err != nil {
 		return err
 	}
-	pName, _ := providerForKey(key)
+	pName, _ := ProviderNameFor(key, workspace)
 
 	// Best-effort detach if sandbox exists.
 	if st, inspectErr := c.InspectSandbox(ctx, c.cfg.SandboxName); inspectErr == nil && st.Exists {
