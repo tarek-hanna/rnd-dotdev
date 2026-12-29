@@ -4,23 +4,19 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
-	"time"
 
-	"github.com/docker/docker/api/types/container"
 	"github.com/spf13/cobra"
 
 	"dotdev/internal/config"
-	"dotdev/internal/docker"
+	"dotdev/internal/dockerfile"
 	"dotdev/internal/lockfile"
+	"dotdev/internal/openshell"
 	"dotdev/internal/state"
-)
-
-const (
-	dockerMacDocsURL    = "https://docs.docker.com/desktop/setup/install/mac-install/"
-	dockerEngineDocsURL = "https://docs.docker.com/engine/install/"
 )
 
 // exitError carries an explicit process exit code (used to propagate remote
@@ -62,11 +58,10 @@ func Execute() int {
 func newRootCmd() *cobra.Command {
 	root := &cobra.Command{
 		Use:   "dotdev",
-		Short: "Manage reproducible Docker-based dev machines",
-		Long: `dotdev manages lightweight, reproducible Ubuntu development containers
-using the Docker Engine API. Each initialized directory maps to a uniquely named
-container mounted at /workspace and tracked in .dotdev.lock and
-~/.config/dotdev/state.json.`,
+		Short: "Manage isolated OpenShell agent workspaces on Docker Desktop",
+		Long: `dotdev manages isolated, policy-locked NVIDIA OpenShell workspaces on a single
+Docker Desktop VM. Each initialized workspace gets its own sandbox, network policy,
+and persistent named Docker volumes (/workspace/projects and /workspace/config).`,
 		SilenceErrors: true,
 		SilenceUsage:  true,
 	}
@@ -86,203 +81,37 @@ container mounted at /workspace and tracked in .dotdev.lock and
 		"{{rpad (cmdNameWithAliases .) .NamePadding }}",
 		1,
 	))
+
 	root.AddCommand(
 		newVersionCmd(),
 		newUpdateCmd(),
+		newDoctorCmd(),
 		newInitCmd(),
 		newStartCmd(),
 		newStopCmd(),
 		newRestartCmd(),
 		newRebuildCmd(),
+		newStatusCmd(),
+		newLsCmd(),
+		newDeleteCmd(),
 		newExecCmd(),
 		newShellCmd(),
-		newDeleteCmd(),
-		newLsCmd(),
-		newOpenshellCmd(),
+		newOpenshellAgentCmd(),
+		newOpenshellRemoteCmd(),
+		newCredsCmd(),
+		newConfigCmd(),
 	)
 
 	return root
 }
 
-func connectAndPing(ctx context.Context) (*docker.Client, error) {
-	dcli, err := docker.NewClient()
-	if err != nil {
-		printDockerUnavailableHelp()
-		return nil, fmt.Errorf("connect to Docker daemon: %w", err)
-	}
-	pingCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	if err := dcli.Ping(pingCtx); err != nil {
-		_ = dcli.Close()
-		return nil, err
-	}
-	return dcli, nil
-}
-
-func printDockerUnavailableHelp() {
-	fmt.Fprintf(os.Stderr, "Docker does not appear to be running or installed.\n")
-	fmt.Fprintf(os.Stderr, "Install or start Docker using the official documentation:\n")
-	fmt.Fprintf(os.Stderr, "  macOS (Docker Desktop): %s\n", dockerMacDocsURL)
-	fmt.Fprintf(os.Stderr, "  Docker Engine:          %s\n", dockerEngineDocsURL)
-}
-
-// errTargetNotFound indicates no matching container was found in state or Docker.
-var errTargetNotFound = errors.New("container not found")
-
-type target struct {
-	Name        string
-	ContainerID string
-	RootPath    string
-	Entry       *state.Entry
-	Info        *container.InspectResponse
-	StaleLock   bool
-}
-
-// resolveTarget locates a dotdev container following SPEC Section 5:
-//  1. Explicit --name / -n (state registry, then Docker daemon fallback).
-//  2. .dotdev.lock in cwd (container ID looked up in Docker and matched in state).
-//  3. cwd matched against state registry paths (e.g. after `dotdev init`).
-//  4. Otherwise returns an actionable error.
-func resolveTarget(ctx context.Context, dcli *docker.Client, reg *state.Registry, nameFlag string) (*target, error) {
-	if nameFlag != "" {
-		name := config.SanitizeName(nameFlag)
-		if name == "" {
-			return nil, fmt.Errorf("invalid container name %q", nameFlag)
-		}
-		if entry, ok := reg.Get(name); ok {
-			t := &target{
-				Name:        entry.Name,
-				ContainerID: entry.ContainerID,
-				RootPath:    entry.Path,
-				Entry:       entry,
-			}
-			if dcli != nil {
-				if entry.ContainerID != "" {
-					if info, err := dcli.InspectContainer(ctx, entry.ContainerID); err == nil {
-						t.Info = &info
-						t.ContainerID = info.ID
-						if t.RootPath == "" && info.Config != nil {
-							t.RootPath = info.Config.Labels[docker.LabelWorkdir]
-						}
-					} else if !docker.IsNotFound(err) {
-						return nil, err
-					}
-				}
-				if t.Info == nil {
-					if info, err := dcli.FindContainerByName(ctx, name); err == nil {
-						t.Info = &info
-						t.ContainerID = info.ID
-						if t.RootPath == "" && info.Config != nil {
-							t.RootPath = info.Config.Labels[docker.LabelWorkdir]
-						}
-					} else if !docker.IsNotFound(err) {
-						return nil, err
-					}
-				}
-			}
-			return t, nil
-		}
-
-		if dcli != nil {
-			info, err := dcli.FindContainerByName(ctx, name)
-			if err == nil {
-				rootPath := ""
-				if info.Config != nil {
-					rootPath = info.Config.Labels[docker.LabelWorkdir]
-				}
-				entry, _ := reg.FindByContainerID(info.ID)
-				return &target{
-					Name:        name,
-					ContainerID: info.ID,
-					RootPath:    rootPath,
-					Entry:       entry,
-					Info:        &info,
-				}, nil
-			}
-			if !docker.IsNotFound(err) {
-				return nil, err
-			}
-		}
-
-		return nil, fmt.Errorf("%w: no container named %q found in state or Docker", errTargetNotFound, name)
-	}
-
-	cwd, err := absWD()
-	if err != nil {
-		return nil, err
-	}
-
-	if id, err := lockfile.Read(cwd); err == nil && id != "" {
-		entry, _ := reg.FindByContainerID(id)
-		t := &target{
-			ContainerID: id,
-			RootPath:    cwd,
-			Entry:       entry,
-		}
-		if entry != nil {
-			t.Name = entry.Name
-			if entry.Path != "" {
-				t.RootPath = entry.Path
-			}
-		}
-		if dcli != nil {
-			info, err := dcli.InspectContainer(ctx, id)
-			if err == nil {
-				t.Info = &info
-				t.ContainerID = info.ID
-				if t.Name == "" && info.Config != nil {
-					t.Name = info.Config.Labels[docker.LabelName]
-				}
-				if t.RootPath == "" && info.Config != nil {
-					t.RootPath = info.Config.Labels[docker.LabelWorkdir]
-				}
-			} else if docker.IsNotFound(err) {
-				t.StaleLock = true
-			} else {
-				return nil, err
-			}
-		}
-		if t.Name == "" {
-			t.Name = config.DeriveName(cwd)
-		}
-		return t, nil
-	}
-
-	if entry, ok := reg.FindByPath(cwd); ok {
-		t := &target{
-			Name:        entry.Name,
-			ContainerID: entry.ContainerID,
-			RootPath:    entry.Path,
-			Entry:       entry,
-		}
-		if dcli != nil && entry.ContainerID != "" {
-			info, err := dcli.InspectContainer(ctx, entry.ContainerID)
-			if err == nil {
-				t.Info = &info
-				t.ContainerID = info.ID
-			} else if docker.IsNotFound(err) {
-				t.StaleLock = true
-			} else {
-				return nil, err
-			}
-		}
-		return t, nil
-	}
-
-	return nil, fmt.Errorf("%w: no container found for %s and no --name/-n provided.\nRun `dotdev init && dotdev start` here, or pass --name <container>", errTargetNotFound, cwd)
-}
-
-func requireLiveContainer(t *target) error {
-	if t.Info != nil {
-		return nil
-	}
-	if t.StaleLock {
-		return fmt.Errorf("container %q (%s) no longer exists in Docker (stale .dotdev.lock).\nRun `dotdev start` to recreate it or `dotdev delete` to clean up", t.Name, shortID(t.ContainerID))
-	}
-	if t.ContainerID == "" {
-		return fmt.Errorf("container %q is initialized but not yet started.\nRun `dotdev start` first", t.Name)
-	}
-	return fmt.Errorf("container %q (%s) not found in Docker.\nRun `dotdev start` to recreate it or `dotdev delete` to clean up", t.Name, shortID(t.ContainerID))
+type resolvedWorkspace struct {
+	Name    string
+	RootDir string
+	ProjCfg *config.Config
+	GlobCfg *openshell.Config
+	WSCfg   *openshell.Config
+	Client  *openshell.Client
 }
 
 func absWD() (string, error) {
@@ -297,16 +126,212 @@ func absWD() (string, error) {
 	return abs, nil
 }
 
-func shortID(id string) string {
-	if id == "" {
-		return "-"
-	}
-	if len(id) > 12 {
-		return id[:12]
-	}
-	return id
+func loadOpenshellConfig() (*openshell.Config, error) {
+	return openshell.LoadConfig()
 }
 
-func isRunning(info *container.InspectResponse) bool {
-	return info != nil && info.State != nil && info.State.Running
+// resolveWorkspace locates the target workspace using --name / -n, .dotdev.lock,
+// state.json path matching, or .dotdev.yml in cwd.
+func resolveWorkspace(nameFlag string) (*resolvedWorkspace, error) {
+	globCfg, err := openshell.LoadConfig()
+	if err != nil {
+		return nil, fmt.Errorf("load global config: %w", err)
+	}
+	reg, err := state.Load()
+	if err != nil {
+		return nil, fmt.Errorf("load state registry: %w", err)
+	}
+
+	var name, rootDir string
+	if strings.TrimSpace(nameFlag) != "" {
+		name = config.SanitizeName(nameFlag)
+		if entry, ok := reg.Get(name); ok {
+			rootDir = entry.Path
+		}
+	} else {
+		cwd, err := absWD()
+		if err != nil {
+			return nil, err
+		}
+		rootDir = cwd
+		if locked, lockErr := lockfile.Read(cwd); lockErr == nil && strings.TrimSpace(locked) != "" {
+			name = config.SanitizeName(locked)
+		} else if entry, ok := reg.FindByPath(cwd); ok {
+			name = entry.Name
+		} else {
+			projCfg, cfgErr := config.LoadConfig(cwd)
+			if cfgErr != nil {
+				return nil, cfgErr
+			}
+			if projCfg.Name != "" {
+				name = config.SanitizeName(projCfg.Name)
+			} else {
+				return nil, fmt.Errorf("no workspace found for %s and no --name/-n provided.\nRun `dotdev init` here, or pass --name <workspace>", cwd)
+			}
+		}
+	}
+
+	projCfg := config.DefaultConfig()
+	if rootDir != "" {
+		if loaded, cfgErr := config.LoadConfig(rootDir); cfgErr == nil {
+			projCfg = loaded
+		} else {
+			return nil, cfgErr
+		}
+	}
+
+	normHosts := make([]string, 0, len(projCfg.Network.AllowHosts))
+	for _, h := range projCfg.Network.AllowHosts {
+		norm, normErr := openshell.NormalizeHost(h)
+		if normErr != nil {
+			return nil, fmt.Errorf("invalid host in %s network.allow_hosts: %w", config.ConfigFileName, normErr)
+		}
+		normHosts = append(normHosts, norm)
+	}
+
+	wsCfg := globCfg.ForWorkspace(
+		name,
+		effectiveImage(name, projCfg, globCfg),
+		normHosts,
+		projCfg.Network.AllowRegistries,
+		projCfg.Network.Binaries,
+	)
+
+	// Attach only the explicitly listed providers when .dotdev.yml specifies creds;
+	// otherwise attach all global providers.
+	wsCreds := make(map[string]openshell.CredMeta)
+	if len(projCfg.Creds.Global) > 0 || len(projCfg.Creds.Workspace) > 0 {
+		for _, k := range projCfg.Creds.Global {
+			if meta, ok := globCfg.Creds[k]; ok {
+				wsCreds[k] = meta
+			}
+		}
+		for _, k := range projCfg.Creds.Workspace {
+			pName, _ := openshell.ProviderNameFor(k, name)
+			wsCreds[pName] = openshell.CredMeta{Name: k}
+		}
+	} else {
+		for k, meta := range globCfg.Creds {
+			wsCreds[k] = meta
+		}
+	}
+	wsCfg.Creds = wsCreds
+
+	return &resolvedWorkspace{
+		Name:    name,
+		RootDir: rootDir,
+		ProjCfg: projCfg,
+		GlobCfg: globCfg,
+		WSCfg:   wsCfg,
+		Client:  openshell.NewClient(wsCfg),
+	}, nil
+}
+
+func effectiveBaseImage(projCfg *config.Config, globCfg *openshell.Config) string {
+	if strings.TrimSpace(projCfg.BaseImage) != "" {
+		return strings.TrimSpace(projCfg.BaseImage)
+	}
+	if strings.TrimSpace(globCfg.Image) != "" {
+		return strings.TrimSpace(globCfg.Image)
+	}
+	return openshell.DefaultImageTag
+}
+
+func effectiveImage(wsName string, projCfg *config.Config, globCfg *openshell.Config) string {
+	if len(projCfg.Packages) > 0 {
+		return "dotdev/" + wsName + ":latest"
+	}
+	return effectiveBaseImage(projCfg, globCfg)
+}
+
+func ensureWorkspaceImage(ctx context.Context, ws *resolvedWorkspace, errOut io.Writer) error {
+	base := effectiveBaseImage(ws.ProjCfg, ws.GlobCfg)
+	if err := checkAgentImage(ctx, base, errOut); err != nil {
+		return err
+	}
+	if len(ws.ProjCfg.Packages) == 0 {
+		ws.WSCfg.Image = base
+		return nil
+	}
+	tag := "dotdev/" + ws.Name + ":latest"
+	df, err := dockerfile.GenerateWorkspaceLayer(base, ws.ProjCfg.Packages)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(errOut, "Building workspace image %s (layering %d package(s) on %s)...\n", tag, len(ws.ProjCfg.Packages), base)
+	if err := openshell.BuildLayeredImage(ctx, tag, df); err != nil {
+		return err
+	}
+	ws.WSCfg.Image = tag
+	return nil
+}
+
+func ensureOpenshellBinary(errOut io.Writer) (string, error) {
+	if bin, err := openshell.LookPath(); err == nil {
+		return bin, nil
+	}
+	fmt.Fprintf(errOut, "OpenShell CLI not found. Installing via official installer...\n")
+	if err := openshell.InstallCLI(context.Background(), errOut); err != nil {
+		return "", fmt.Errorf("install openshell CLI: %w\nSee: %s", err, openshell.InstallDocsURL)
+	}
+	bin, err := openshell.LookPath()
+	if err != nil {
+		return "", fmt.Errorf("openshell CLI still not found in PATH after installation.\nSee: %s", openshell.InstallDocsURL)
+	}
+	return bin, nil
+}
+
+func ensureSandboxRunning(ctx context.Context, oscli *openshell.Client, name string) error {
+	st, err := oscli.InspectSandbox(ctx, name)
+	if err != nil {
+		return fmt.Errorf("inspect sandbox %q: %w", name, err)
+	}
+	if !st.Exists || st.Status == "missing" {
+		return fmt.Errorf("sandbox %q does not exist.\nRun `dotdev start` first", name)
+	}
+	if st.Status != "running" {
+		if err := oscli.StartSandbox(ctx); err != nil {
+			return fmt.Errorf("start sandbox %q: %w", name, err)
+		}
+	}
+	return nil
+}
+
+func checkAgentImage(ctx context.Context, image string, errOut io.Writer) error {
+	ok, err := openshell.CheckDockerImage(ctx, image)
+	if err != nil {
+		return fmt.Errorf("check local agent image %q: %w", image, err)
+	}
+	if !ok {
+		if openshell.IsRemoteImage(image) {
+			fmt.Fprintf(errOut, "Pulling agent image %s...\n", image)
+			if err := openshell.PullDockerImage(ctx, image, errOut); err != nil {
+				return fmt.Errorf("pull agent image %q: %w", image, err)
+			}
+			return nil
+		}
+		fmt.Fprintf(errOut, "Local agent image %q was not found.\n", image)
+		fmt.Fprintf(errOut, "Build it locally by running:\n  just openshell-build-image\n")
+		return &exitError{code: 1, err: fmt.Errorf("agent image %q not found locally", image)}
+	}
+	return nil
+}
+
+func sortedCredNames(creds map[string]openshell.CredMeta) []string {
+	if len(creds) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(creds))
+	for k := range creds {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	return names
+}
+
+func remoteKeyFor(workspace, name string) string {
+	if strings.TrimSpace(workspace) == "" {
+		return name
+	}
+	return workspace + ":" + name
 }

@@ -14,7 +14,12 @@ func TestValidateCredKey(t *testing.T) {
 		}
 	}
 
-	invalid := []string{"", "1KEY", "MY-KEY", "MY KEY", "KEY=VAL", "a.b", "KEY\n"}
+	invalid := []string{
+		"", "1KEY", "MY-KEY", "MY KEY", "KEY=VAL", "a.b", "KEY\n",
+		"LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES", "ld_preload",
+		"PATH", "path", "HOME", "SHELL", "USER", "LOGNAME", "TMPDIR",
+		"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+	}
 	for _, k := range invalid {
 		if err := ValidateCredKey(k); err == nil {
 			t.Errorf("ValidateCredKey(%q) expected error, got nil", k)
@@ -108,6 +113,8 @@ func TestNormalizeHost(t *testing.T) {
 		"github.com/org/repo",
 		"api github.com",
 		"api\tgithub.com",
+		"-example.com",
+		"example.com:443",
 	}
 	for _, in := range invalid {
 		if _, err := NormalizeHost(in); err == nil {

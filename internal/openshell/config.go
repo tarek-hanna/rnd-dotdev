@@ -69,19 +69,105 @@ type CredMeta struct {
 	UpdatedAt  time.Time `json:"updated_at"`
 }
 
-// Config holds non-secret configuration for the shared dotdev OpenShell sandbox.
+// Config holds non-secret configuration for a dotdev OpenShell workspace (or global defaults).
 type Config struct {
+	WorkspaceName   string                 `json:"workspace_name,omitempty"`
 	SandboxName     string                 `json:"sandbox_name"`
 	Image           string                 `json:"image"`
 	GatewayPort     int                    `json:"gateway_port"`
-	WorkspaceVolume string                 `json:"workspace_volume"`
+	WorkspaceVolume string                 `json:"workspace_volume,omitempty"`
 	ProjectsVolume  string                 `json:"projects_volume,omitempty"`
 	ConfigVolume    string                 `json:"config_volume,omitempty"`
 	AllowHosts      []string               `json:"allow_hosts"`
 	AllowRegistries bool                   `json:"allow_registries"`
+	ExtraBinaries   []string               `json:"extra_binaries,omitempty"`
 	Creds           map[string]CredMeta    `json:"creds,omitempty"`
 	Remotes         map[string]RemoteEntry `json:"remotes,omitempty"`
 	UpdatedAt       time.Time              `json:"updated_at"`
+}
+
+// SandboxNameFor returns the OpenShell sandbox name for a workspace.
+func SandboxNameFor(workspace string) string {
+	ws := strings.TrimSpace(workspace)
+	if ws == "" {
+		return DefaultSandboxName
+	}
+	return "dotdev-" + ws
+}
+
+// ProjectsVolumeFor returns the named Docker volume for a workspace's /workspace/projects.
+func ProjectsVolumeFor(workspace string) string {
+	ws := strings.TrimSpace(workspace)
+	if ws == "" {
+		return DefaultProjectsVolume
+	}
+	return "dotdev-" + ws + "-projects"
+}
+
+// ConfigVolumeFor returns the named Docker volume for a workspace's /workspace/config.
+func ConfigVolumeFor(workspace string) string {
+	ws := strings.TrimSpace(workspace)
+	if ws == "" {
+		return DefaultConfigVolume
+	}
+	return "dotdev-" + ws + "-config"
+}
+
+// WorkspaceConfigDir returns ~/.config/dotdev/openshell/workspaces/<name>.
+func WorkspaceConfigDir(workspace string) (string, error) {
+	if strings.TrimSpace(workspace) == "" || strings.ContainsAny(workspace, `/\`) || strings.Contains(workspace, "..") {
+		return "", fmt.Errorf("invalid workspace name %q", workspace)
+	}
+	dir, err := ConfigDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "workspaces", workspace), nil
+}
+
+// WorkspacePolicyPath returns ~/.config/dotdev/openshell/workspaces/<name>/policy.yaml.
+func WorkspacePolicyPath(workspace string) (string, error) {
+	dir, err := WorkspaceConfigDir(workspace)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "policy.yaml"), nil
+}
+
+// ForWorkspace returns a workspace-scoped Config derived from the global config c.
+func (c *Config) ForWorkspace(workspace, image string, allowHosts []string, allowRegistries bool, extraBinaries []string) *Config {
+	ws := strings.TrimSpace(workspace)
+	out := *c
+	out.WorkspaceName = ws
+	out.SandboxName = SandboxNameFor(ws)
+	out.ProjectsVolume = ProjectsVolumeFor(ws)
+	out.ConfigVolume = ConfigVolumeFor(ws)
+	if strings.TrimSpace(image) != "" {
+		out.Image = strings.TrimSpace(image)
+	}
+	if out.Image == "" {
+		out.Image = DefaultImageTag
+	}
+	seen := make(map[string]struct{}, len(c.AllowHosts)+len(allowHosts))
+	merged := make([]string, 0, len(c.AllowHosts)+len(allowHosts))
+	for _, h := range append(append([]string{}, c.AllowHosts...), allowHosts...) {
+		norm := strings.ToLower(strings.TrimSpace(h))
+		if norm == "" {
+			continue
+		}
+		if _, ok := seen[norm]; ok {
+			continue
+		}
+		seen[norm] = struct{}{}
+		merged = append(merged, norm)
+	}
+	out.AllowHosts = merged
+	out.AllowRegistries = c.AllowRegistries || allowRegistries
+	out.ExtraBinaries = append([]string{}, extraBinaries...)
+	if out.Creds == nil {
+		out.Creds = map[string]CredMeta{}
+	}
+	return &out
 }
 
 // DefaultConfig returns a Config initialized with the specification defaults.
@@ -119,15 +205,6 @@ func ConfigPath() (string, error) {
 	return filepath.Join(dir, "config.json"), nil
 }
 
-// ComposePath returns <ConfigDir>/docker-compose.yml.
-func ComposePath() (string, error) {
-	dir, err := ConfigDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(dir, "docker-compose.yml"), nil
-}
-
 // GatewayTOMLPath returns <ConfigDir>/gateway.toml.
 func GatewayTOMLPath() (string, error) {
 	dir, err := ConfigDir()
@@ -144,6 +221,14 @@ func PolicyPath() (string, error) {
 		return "", err
 	}
 	return filepath.Join(dir, "policy.yaml"), nil
+}
+
+// ActivePolicyPath returns the policy path for c (per-workspace if WorkspaceName is set).
+func (c *Config) ActivePolicyPath() (string, error) {
+	if strings.TrimSpace(c.WorkspaceName) != "" {
+		return WorkspacePolicyPath(c.WorkspaceName)
+	}
+	return PolicyPath()
 }
 
 // Exists reports whether config.json exists in the default OpenShell config directory.
@@ -272,41 +357,8 @@ func (c *Config) EffectiveAllowHosts() []string {
 	return out
 }
 
-// GenerateComposeYAML returns a Docker Compose YAML file for the local OpenShell gateway
-// bound strictly to host loopback 127.0.0.1:<GatewayPort>:8080.
-func GenerateComposeYAML(c *Config) string {
-	port := c.GatewayPort
-	if port <= 0 {
-		port = DefaultGatewayPort
-	}
-
-	doc := map[string]any{
-		"services": map[string]any{
-			"openshell-gateway": map[string]any{
-				"image":          "ghcr.io/nvidia/openshell-gateway:latest",
-				"container_name": "dotdev-openshell-gateway",
-				"restart":        "unless-stopped",
-				"command":        []string{"--config", "/etc/openshell/gateway.toml"},
-				"ports": []string{
-					fmt.Sprintf("127.0.0.1:%d:8080", port),
-				},
-				"volumes": []string{
-					"/var/run/docker.sock:/var/run/docker.sock",
-					"./gateway.toml:/etc/openshell/gateway.toml:ro",
-				},
-			},
-		},
-	}
-
-	out, err := yaml.Marshal(doc)
-	if err != nil {
-		return ""
-	}
-	return "# Generated by dotdev openshell. Do not store secrets here.\n" + string(out)
-}
-
 // GenerateGatewayTOML returns the OpenShell gateway TOML configuration
-// matching OpenShell's [openshell.gateway] / [openshell.driver.docker] schema.
+// matching OpenShell's [openshell.gateway] / [openshell.drivers.docker] schema.
 func GenerateGatewayTOML(c *Config) string {
 	_ = c
 	socketPath := "unix:///var/run/docker.sock"
@@ -317,14 +369,14 @@ func GenerateGatewayTOML(c *Config) string {
 		}
 	}
 	return strings.Join([]string{
-		"# Generated by dotdev openshell. Do not store secrets here.",
+		"# Generated by dotdev. Do not store secrets here.",
 		"[openshell]",
 		"version = 2",
 		"",
 		"[openshell.gateway]",
 		`compute_drivers = ["docker"]`,
 		"",
-		"[openshell.driver.docker]",
+		"[openshell.drivers.docker]",
 		fmt.Sprintf(`socket_path = %q`, socketPath),
 		"allow_driver_config = true",
 		"",
@@ -388,16 +440,32 @@ func GeneratePolicyYAML(c *Config) string {
 
 	netPolicies := map[string]any{}
 	if len(endpoints) > 0 {
+		bins := []map[string]string{
+			{"path": "/usr/bin/curl"},
+			{"path": "/usr/bin/git"},
+			{"path": "/usr/bin/gh"},
+			{"path": homeDir + "/.opencode/bin/opencode"},
+			{"path": homeDir + "/.local/bin/agy"},
+		}
+		seenBins := make(map[string]struct{}, len(bins)+len(c.ExtraBinaries))
+		for _, b := range bins {
+			seenBins[b["path"]] = struct{}{}
+		}
+		for _, raw := range c.ExtraBinaries {
+			p := strings.TrimSpace(raw)
+			if p == "" {
+				continue
+			}
+			if _, ok := seenBins[p]; ok {
+				continue
+			}
+			seenBins[p] = struct{}{}
+			bins = append(bins, map[string]string{"path": p})
+		}
 		netPolicies["allow_hosts"] = map[string]any{
 			"name":      "dotdev-allow-hosts",
 			"endpoints": endpoints,
-			"binaries": []map[string]string{
-				{"path": "/usr/bin/curl"},
-				{"path": "/usr/bin/git"},
-				{"path": "/usr/bin/gh"},
-				{"path": homeDir + "/.opencode/bin/opencode"},
-				{"path": homeDir + "/.local/bin/agy"},
-			},
+			"binaries":  bins,
 		}
 	}
 
@@ -436,10 +504,10 @@ func GeneratePolicyYAML(c *Config) string {
 	if err != nil {
 		return ""
 	}
-	return "# Generated by dotdev openshell. Contains policy metadata only; never raw secrets.\n" + string(out)
+	return "# Generated by dotdev. Contains policy metadata only; never raw secrets.\n" + string(out)
 }
 
-// WriteBootstrapFiles writes config.json, docker-compose.yml, gateway.toml, and policy.yaml
+// WriteBootstrapFiles writes config.json, gateway.toml, and policy.yaml
 // to the default OpenShell config directory.
 func WriteBootstrapFiles(c *Config) error {
 	dir, err := ConfigDir()
@@ -450,7 +518,7 @@ func WriteBootstrapFiles(c *Config) error {
 }
 
 // WriteBootstrapFilesTo creates dir (0700) and atomically writes config.json,
-// docker-compose.yml, gateway.toml, and policy.yaml with mode 0600.
+// gateway.toml, and policy.yaml with mode 0600.
 func WriteBootstrapFilesTo(dir string, c *Config) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create openshell config directory %s: %w", dir, err)
@@ -465,7 +533,6 @@ func WriteBootstrapFilesTo(dir string, c *Config) error {
 		name    string
 		content string
 	}{
-		{"docker-compose.yml", GenerateComposeYAML(c)},
 		{"gateway.toml", GenerateGatewayTOML(c)},
 		{"policy.yaml", GeneratePolicyYAML(c)},
 	}
@@ -475,6 +542,25 @@ func WriteBootstrapFilesTo(dir string, c *Config) error {
 		}
 	}
 	return nil
+}
+
+// WriteWorkspacePolicy writes policy.yaml atomically for a named workspace.
+func WriteWorkspacePolicy(c *Config) (string, error) {
+	dir, err := WorkspaceConfigDir(c.WorkspaceName)
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", fmt.Errorf("create workspace config directory %s: %w", dir, err)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return "", fmt.Errorf("chmod workspace config directory %s: %w", dir, err)
+	}
+	policyPath := filepath.Join(dir, "policy.yaml")
+	if err := writeFileAtomic(policyPath, []byte(GeneratePolicyYAML(c)), 0o600); err != nil {
+		return "", err
+	}
+	return policyPath, nil
 }
 
 // GetValue returns the string representation of a supported configuration key.
@@ -504,8 +590,8 @@ func (c *Config) SetValue(key, val string) error {
 		if strings.TrimSpace(val) == "" {
 			return fmt.Errorf("image cannot be empty")
 		}
-		if strings.ContainsAny(val, " \t\r\n") {
-			return fmt.Errorf("image %q must not contain whitespace or newlines", val)
+		if strings.HasPrefix(strings.TrimSpace(val), "-") || strings.ContainsAny(val, " \t\r\n") {
+			return fmt.Errorf("image %q must not start with '-' or contain whitespace or newlines", val)
 		}
 		c.Image = val
 		return nil
@@ -553,8 +639,8 @@ func (c *Config) SetValue(key, val string) error {
 		if strings.TrimSpace(val) == "" {
 			return fmt.Errorf("workspace_volume cannot be empty")
 		}
-		if strings.ContainsAny(val, " \t\r\n") {
-			return fmt.Errorf("workspace_volume %q must not contain whitespace or newlines", val)
+		if strings.HasPrefix(strings.TrimSpace(val), "-") || strings.ContainsAny(val, " \t\r\n") {
+			return fmt.Errorf("workspace_volume %q must not start with '-' or contain whitespace or newlines", val)
 		}
 		c.WorkspaceVolume = val
 		return nil
@@ -563,8 +649,8 @@ func (c *Config) SetValue(key, val string) error {
 		if strings.TrimSpace(val) == "" {
 			return fmt.Errorf("sandbox_name cannot be empty")
 		}
-		if strings.ContainsAny(val, " \t\r\n") {
-			return fmt.Errorf("sandbox_name %q must not contain whitespace or newlines", val)
+		if strings.HasPrefix(strings.TrimSpace(val), "-") || strings.ContainsAny(val, " \t\r\n") {
+			return fmt.Errorf("sandbox_name %q must not start with '-' or contain whitespace or newlines", val)
 		}
 		c.SandboxName = val
 		return nil

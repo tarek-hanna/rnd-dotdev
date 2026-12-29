@@ -1,43 +1,52 @@
 package config
 
 import (
-	"bufio"
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"path/filepath"
-	"sort"
-	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
 )
 
 const (
-	DefaultImage   = "ubuntu:26.04"
-	DefaultShell   = "/bin/bash"
 	ConfigFileName = ".dotdev.yml"
-	EnvFileName    = ".env"
 )
 
-// Config holds declarative settings from .dotdev.yml.
-type Config struct {
-	Image    string            `yaml:"image"`
-	Shell    string            `yaml:"shell"`
-	Packages []string          `yaml:"packages"`
-	Env      map[string]string `yaml:"env"`
-	Ports    []string          `yaml:"ports"`
-	Volumes  []string          `yaml:"volumes"`
+// NetworkConfig holds additive per-workspace outbound policy settings.
+type NetworkConfig struct {
+	AllowRegistries bool     `yaml:"allow_registries,omitempty"`
+	AllowHosts      []string `yaml:"allow_hosts,omitempty"`
+	Binaries        []string `yaml:"binaries,omitempty"`
 }
 
-// DefaultConfig returns a Config populated with default values.
+// CredsConfig references OpenShell provider NAMES (never raw secret values).
+type CredsConfig struct {
+	Global    []string `yaml:"global,omitempty"`
+	Workspace []string `yaml:"workspace,omitempty"`
+}
+
+// ForwardSpec declares a loopback-only preview port forwarded via `openshell forward`.
+type ForwardSpec struct {
+	Name string `yaml:"name"`
+	Port int    `yaml:"port"`
+}
+
+// Config holds declarative workspace settings from .dotdev.yml.
+type Config struct {
+	Name      string        `yaml:"name,omitempty"`
+	BaseImage string        `yaml:"base_image,omitempty"`
+	Packages  []string      `yaml:"packages,omitempty"`
+	Network   NetworkConfig `yaml:"network,omitempty"`
+	Creds     CredsConfig   `yaml:"creds,omitempty"`
+	Forwards  []ForwardSpec `yaml:"forwards,omitempty"`
+}
+
+// DefaultConfig returns an empty Config with defaults left unset so callers
+// inherit the global dotdev defaults.
 func DefaultConfig() *Config {
-	return &Config{
-		Image: DefaultImage,
-		Shell: DefaultShell,
-		Env:   map[string]string{},
-	}
+	return &Config{}
 }
 
 // LoadConfig loads <rootDir>/.dotdev.yml if present.
@@ -57,74 +66,79 @@ func LoadConfig(rootDir string) (*Config, error) {
 		return nil, fmt.Errorf("parse %s: %w", path, err)
 	}
 
-	if cfg.Image == "" {
-		cfg.Image = DefaultImage
+	cfg.Name = strings.TrimSpace(cfg.Name)
+	cfg.BaseImage = strings.TrimSpace(cfg.BaseImage)
+	if strings.HasPrefix(cfg.BaseImage, "-") || strings.ContainsAny(cfg.BaseImage, " \t\r\n") {
+		return nil, fmt.Errorf("%s: invalid base_image %q", path, cfg.BaseImage)
 	}
-	if cfg.Shell == "" {
-		cfg.Shell = DefaultShell
+	for _, b := range cfg.Network.Binaries {
+		p := strings.TrimSpace(b)
+		if !strings.HasPrefix(p, "/") || strings.ContainsAny(p, " \t\r\n") {
+			return nil, fmt.Errorf("%s: invalid network.binaries entry %q (must be an absolute path without whitespace)", path, b)
+		}
 	}
-	if cfg.Env == nil {
-		cfg.Env = map[string]string{}
+	for _, f := range cfg.Forwards {
+		if strings.TrimSpace(f.Name) == "" {
+			return nil, fmt.Errorf("%s: forward entry requires a non-empty name", path)
+		}
+		if f.Port < 1 || f.Port > 65535 {
+			return nil, fmt.Errorf("%s: invalid port %d for forward %q (must be 1-65535)", path, f.Port, f.Name)
+		}
 	}
 
 	return cfg, nil
 }
 
-// StarterConfigYAML returns a ready-to-use .dotdev.yml template with commented instructions.
-func StarterConfigYAML() string {
-	return `# dotdev configuration for this directory.
-# Uncomment and customize the options you need, then run ` + "`dotdev start --rebuild`" + `.
+// StarterConfigYAML returns a ready-to-use v2 .dotdev.yml template with commented instructions.
+func StarterConfigYAML(name string) string {
+	wsName := SanitizeName(name)
+	return fmt.Sprintf(`# dotdev v2 workspace configuration.
+# Uncomment and customize the options you need, then run `+"`dotdev rebuild`"+`.
 
-# Base image (defaults to ubuntu:26.04)
-# image: ubuntu:26.04
+name: %s
+# base_image: ghcr.io/tarek-hanna/rnd-dotdev/openshell-agent:latest
 
-# Default shell for ` + "`dotdev shell`" + ` (defaults to /bin/bash)
-# shell: /bin/bash
+# System packages installed at image build time (USER root -> apt-get -> USER agent).
+# Leave empty to use the base image directly with no local Docker build.
+packages: []
+  # - build-essential
+  # - libsqlite3-dev
 
-# Extra apt packages installed on build (curl and ca-certificates are always installed)
-# packages:
-#   - git
-#   - vim
-#   - build-essential
+network:
+  allow_registries: false
+  # Extra outbound HTTPS (443) hosts merged with the global baseline.
+  allow_hosts: []
+    # - api.nuget.org
+  # Extra executables allowed to make outbound HTTPS calls (strict by default).
+  # Defaults: /usr/bin/curl, /usr/bin/git, /usr/bin/gh,
+  #           /home/agent/.opencode/bin/opencode, /home/agent/.local/bin/agy
+  binaries: []
+    # - /home/agent/.local/share/fnm/node-versions/current/installation/bin/node
+    # - /home/agent/.local/share/fnm/node-versions/current/installation/bin/npm
+    # - /home/agent/.bun/bin/bun
+    # - /home/agent/.local/bin/uv
+    # - /home/agent/.local/go/bin/go
+    # - /home/agent/.dotnet/dotnet
 
-# Extra environment variables (merged with .env; .env takes precedence unless overridden by CLI flags)
-# env:
-#   DEV_MODE: "1"
+# OpenShell provider NAMES only (never raw secret values).
+# Omit or leave empty to attach all registered --global providers.
+creds:
+  global: []
+    # - OPENROUTER_API_KEY
+    # - GH_TOKEN
+  workspace: []
+    # - MY_WORKSPACE_TOKEN
 
-# Port mappings (bound to 127.0.0.1 by default; use 0.0.0.0:host:container to expose externally)
-# ports:
-#   - "3000:3000"
-#   - "8080:80"
-
-# Extra volumes / storage (the project root directory is always mounted to /workspace)
-# volumes:
-#   - "dotdev-apt-cache:/var/cache/apt"
-#   - "~/.ssh:/root/.ssh:ro"
-`
+# Loopback-only preview ports forwarded via `+"`openshell forward`"+` (never 0.0.0.0).
+forwards: []
+  # - name: web
+  #   port: 5173
+`, wsName)
 }
 
-// StarterEnv returns a commented starter .env template.
-func StarterEnv() string {
-	return `# Environment variables for dotdev.
-# Values here are parsed literally as KEY=VALUE (no shell expansion) and are gitignored.
-# Example:
-# APP_ENV=development
-`
-}
-
-// WriteStarterFiles creates .env and .dotdev.yml in rootDir only if they do not already exist.
-func WriteStarterFiles(rootDir string) (createdEnv bool, createdConfig bool, err error) {
-	createdEnv, err = writeFileIfMissing(filepath.Join(rootDir, EnvFileName), []byte(StarterEnv()))
-	if err != nil {
-		return false, false, err
-	}
-
-	createdConfig, err = writeFileIfMissing(filepath.Join(rootDir, ConfigFileName), []byte(StarterConfigYAML()))
-	if err != nil {
-		return createdEnv, false, err
-	}
-
-	return createdEnv, createdConfig, nil
+// WriteStarterFiles creates .dotdev.yml in rootDir only if it does not already exist.
+func WriteStarterFiles(rootDir string) (createdConfig bool, err error) {
+	return writeFileIfMissing(filepath.Join(rootDir, ConfigFileName), []byte(StarterConfigYAML(DeriveName(rootDir))))
 }
 
 func writeFileIfMissing(path string, content []byte) (bool, error) {
@@ -146,97 +160,7 @@ func writeFileIfMissing(path string, content []byte) (bool, error) {
 	return true, nil
 }
 
-// LoadDotEnv reads <rootDir>/.env if present and parses literal KEY=VALUE lines.
-// Shell commands are never expanded. Returns an empty map if the file is missing.
-func LoadDotEnv(rootDir string) (map[string]string, error) {
-	path := filepath.Join(rootDir, EnvFileName)
-	f, err := os.Open(path)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return map[string]string{}, nil
-		}
-		return nil, fmt.Errorf("open %s: %w", path, err)
-	}
-	defer f.Close()
-
-	env := make(map[string]string)
-	scanner := bufio.NewScanner(f)
-	lineNum := 0
-	for scanner.Scan() {
-		lineNum++
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-
-		if strings.HasPrefix(line, "export ") {
-			line = strings.TrimSpace(strings.TrimPrefix(line, "export "))
-		}
-
-		idx := strings.IndexByte(line, '=')
-		if idx < 0 {
-			return nil, fmt.Errorf("%s:%d: invalid line (expected KEY=VALUE)", path, lineNum)
-		}
-
-		key := strings.TrimSpace(line[:idx])
-		if key == "" {
-			return nil, fmt.Errorf("%s:%d: empty variable name", path, lineNum)
-		}
-
-		val := strings.TrimSpace(line[idx+1:])
-		if len(val) >= 2 {
-			if (val[0] == '"' && val[len(val)-1] == '"') || (val[0] == '\'' && val[len(val)-1] == '\'') {
-				val = val[1 : len(val)-1]
-			}
-		}
-
-		env[key] = val
-	}
-
-	if err := scanner.Err(); err != nil {
-		return nil, fmt.Errorf("read %s: %w", path, err)
-	}
-
-	return env, nil
-}
-
-// MergeEnv merges environment variables in precedence order:
-// cfgEnv < dotEnv < cliEnv (each element formatted as KEY=VALUE).
-// Returns a sorted slice of "KEY=VALUE" strings.
-func MergeEnv(cfgEnv, dotEnv map[string]string, cliEnv []string) ([]string, error) {
-	merged := make(map[string]string, len(cfgEnv)+len(dotEnv)+len(cliEnv))
-	for k, v := range cfgEnv {
-		merged[k] = v
-	}
-	for k, v := range dotEnv {
-		merged[k] = v
-	}
-	for _, item := range cliEnv {
-		idx := strings.IndexByte(item, '=')
-		if idx <= 0 {
-			return nil, fmt.Errorf("invalid env flag %q (expected KEY=VALUE)", item)
-		}
-		key := item[:idx]
-		val := item[idx+1:]
-		merged[key] = val
-	}
-
-	keys := make([]string, 0, len(merged))
-	for k := range merged {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-
-	result := make([]string, 0, len(keys))
-	for _, k := range keys {
-		result = append(result, k+"="+merged[k])
-	}
-	return result, nil
-}
-
-// SanitizeName converts raw into a valid, lowercase Docker container name.
-// Invalid characters are replaced with '-', leading/trailing '-', '_', '.' are trimmed,
-// the result is guaranteed to start with an alphanumeric character, and empty inputs fall back to "dotdev".
+// SanitizeName converts raw into a valid, lowercase Docker/OpenShell workspace name.
 func SanitizeName(raw string) string {
 	s := strings.ToLower(strings.TrimSpace(raw))
 	var b strings.Builder
@@ -245,158 +169,24 @@ func SanitizeName(raw string) string {
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		isAlphaNum := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
-		isAllowedPunct := c == '-' || c == '_' || c == '.'
-		if isAlphaNum || isAllowedPunct {
+		if isAlphaNum || c == '-' {
 			b.WriteByte(c)
 		} else {
 			b.WriteByte('-')
 		}
 	}
 
-	out := strings.Trim(b.String(), "-_.")
+	out := strings.Trim(b.String(), "-")
+	for strings.Contains(out, "--") {
+		out = strings.ReplaceAll(out, "--", "-")
+	}
 	if out == "" {
-		return "dotdev"
+		return "workspace"
 	}
 	return out
 }
 
-// DeriveName returns a sanitized container name derived from the basename of rootDir.
+// DeriveName returns a sanitized workspace name derived from the basename of rootDir.
 func DeriveName(rootDir string) string {
 	return SanitizeName(filepath.Base(rootDir))
-}
-
-// PortSpec represents a parsed port mapping specification.
-type PortSpec struct {
-	HostIP        string
-	HostPort      string
-	ContainerPort string
-	Protocol      string
-}
-
-// ParsePortSpec parses port specifications such as "3000:3000", "127.0.0.1:3000:3000",
-// "0.0.0.0:3000:3000/tcp", and "8080:80/udp".
-// Default HostIP is "127.0.0.1" and default Protocol is "tcp".
-func ParsePortSpec(raw string) (PortSpec, error) {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return PortSpec{}, fmt.Errorf("empty port specification")
-	}
-
-	proto := "tcp"
-	if idx := strings.LastIndexByte(s, '/'); idx >= 0 {
-		proto = strings.ToLower(strings.TrimSpace(s[idx+1:]))
-		s = strings.TrimSpace(s[:idx])
-		if proto != "tcp" && proto != "udp" {
-			return PortSpec{}, fmt.Errorf("invalid port protocol %q in %q (expected tcp or udp)", proto, raw)
-		}
-	}
-
-	parts := strings.Split(s, ":")
-	var spec PortSpec
-	spec.Protocol = proto
-
-	switch len(parts) {
-	case 2:
-		spec.HostIP = "127.0.0.1"
-		spec.HostPort = strings.TrimSpace(parts[0])
-		spec.ContainerPort = strings.TrimSpace(parts[1])
-	case 3:
-		spec.HostIP = strings.TrimSpace(parts[0])
-		if spec.HostIP == "" {
-			spec.HostIP = "127.0.0.1"
-		}
-		spec.HostPort = strings.TrimSpace(parts[1])
-		spec.ContainerPort = strings.TrimSpace(parts[2])
-	default:
-		return PortSpec{}, fmt.Errorf("invalid port specification %q (expected [hostIP:]hostPort:containerPort[/proto])", raw)
-	}
-
-	if net.ParseIP(spec.HostIP) == nil {
-		return PortSpec{}, fmt.Errorf("invalid host IP %q in port specification %q", spec.HostIP, raw)
-	}
-	if err := validatePort(spec.HostPort); err != nil {
-		return PortSpec{}, fmt.Errorf("invalid host port in %q: %w", raw, err)
-	}
-	if err := validatePort(spec.ContainerPort); err != nil {
-		return PortSpec{}, fmt.Errorf("invalid container port in %q: %w", raw, err)
-	}
-
-	return spec, nil
-}
-
-func validatePort(port string) error {
-	n, err := strconv.Atoi(port)
-	if err != nil || n < 1 || n > 65535 {
-		return fmt.Errorf("%q (must be 1-65535)", port)
-	}
-	return nil
-}
-
-// String formats the PortSpec, appending "/<protocol>" when Protocol is not "tcp".
-func (p PortSpec) String() string {
-	hostIP := p.HostIP
-	if hostIP == "" {
-		hostIP = "127.0.0.1"
-	}
-	out := fmt.Sprintf("%s:%s:%s", hostIP, p.HostPort, p.ContainerPort)
-	if p.Protocol != "" && p.Protocol != "tcp" {
-		out += "/" + p.Protocol
-	}
-	return out
-}
-
-// VolumeSpec represents a parsed volume or bind mount specification.
-type VolumeSpec struct {
-	Source string
-	Target string
-	Mode   string
-	IsBind bool
-}
-
-// ParseVolumeSpec parses volume specs such as "name:/path", "name:/path:ro",
-// "/host/path:/path", "/host/path:/path:rw", and "~/host:/path".
-// A leading "~/" in Source is expanded to $HOME.
-func ParseVolumeSpec(raw string) (VolumeSpec, error) {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return VolumeSpec{}, fmt.Errorf("empty volume specification")
-	}
-
-	parts := strings.Split(s, ":")
-	if len(parts) < 2 || len(parts) > 3 {
-		return VolumeSpec{}, fmt.Errorf("invalid volume specification %q (expected source:target[:ro|rw])", raw)
-	}
-
-	src := strings.TrimSpace(parts[0])
-	target := strings.TrimSpace(parts[1])
-	var mode string
-	if len(parts) == 3 {
-		mode = strings.TrimSpace(parts[2])
-		if mode != "ro" && mode != "rw" {
-			return VolumeSpec{}, fmt.Errorf("invalid volume mode %q in %q (expected ro or rw)", mode, raw)
-		}
-	}
-
-	if src == "" {
-		return VolumeSpec{}, fmt.Errorf("empty volume source in %q", raw)
-	}
-	if target == "" || !strings.HasPrefix(target, "/") {
-		return VolumeSpec{}, fmt.Errorf("volume target %q must be an absolute container path", target)
-	}
-
-	if strings.HasPrefix(src, "~/") {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return VolumeSpec{}, fmt.Errorf("expand home directory in %q: %w", raw, err)
-		}
-		src = filepath.Join(home, src[2:])
-	}
-
-	isBind := strings.HasPrefix(src, "/") || strings.HasPrefix(src, ".")
-	return VolumeSpec{
-		Source: src,
-		Target: target,
-		Mode:   mode,
-		IsBind: isBind,
-	}, nil
 }

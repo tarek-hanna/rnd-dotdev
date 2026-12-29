@@ -33,8 +33,8 @@ func Generate(baseImage string, extraPackages []string) (string, error) {
 	if base == "" {
 		base = DefaultBaseImage
 	}
-	if strings.ContainsAny(base, " \t\r\n") {
-		return "", fmt.Errorf("invalid base image %q: must not contain whitespace or newlines", base)
+	if strings.HasPrefix(base, "-") || strings.ContainsAny(base, " \t\r\n") {
+		return "", fmt.Errorf("invalid base image %q: must not start with '-' or contain whitespace or newlines", base)
 	}
 
 	seen := make(map[string]struct{}, len(basePackages)+len(extraPackages))
@@ -66,6 +66,49 @@ func Generate(baseImage string, extraPackages []string) (string, error) {
 	b.WriteString("WORKDIR /workspace\n")
 	b.WriteString("CMD [\"sleep\", \"infinity\"]\n")
 
+	return b.String(), nil
+}
+
+// GenerateWorkspaceLayer renders an in-memory Dockerfile layering apt packages
+// on top of an existing unprivileged OpenShell base image.
+func GenerateWorkspaceLayer(baseImage string, extraPackages []string) (string, error) {
+	base := strings.TrimSpace(baseImage)
+	if base == "" {
+		return "", fmt.Errorf("base image cannot be empty")
+	}
+	if strings.HasPrefix(base, "-") || strings.ContainsAny(base, " \t\r\n") {
+		return "", fmt.Errorf("invalid base image %q: must not start with '-' or contain whitespace or newlines", base)
+	}
+
+	seen := make(map[string]struct{}, len(extraPackages))
+	packages := make([]string, 0, len(extraPackages))
+	for _, raw := range extraPackages {
+		pkg := strings.TrimSpace(raw)
+		if pkg == "" {
+			continue
+		}
+		if err := ValidatePackageName(pkg); err != nil {
+			return "", err
+		}
+		if _, exists := seen[pkg]; exists {
+			continue
+		}
+		seen[pkg] = struct{}{}
+		packages = append(packages, pkg)
+	}
+	if len(packages) == 0 {
+		return "", fmt.Errorf("no valid packages provided")
+	}
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "FROM %s\n", base)
+	b.WriteString("USER root\n")
+	b.WriteString("ENV DEBIAN_FRONTEND=noninteractive\n")
+	b.WriteString("RUN apt-get update \\\n")
+	fmt.Fprintf(&b, "    && apt-get install -y --no-install-recommends %s \\\n", strings.Join(packages, " "))
+	b.WriteString("    && rm -rf /var/lib/apt/lists/*\n")
+	b.WriteString("USER agent\n")
+	b.WriteString("WORKDIR /workspace\n")
 	return b.String(), nil
 }
 

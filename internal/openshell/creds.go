@@ -12,10 +12,20 @@ import (
 
 var validCredKeyRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-// ValidateCredKey verifies that key matches ^[A-Za-z_][A-Za-z0-9_]*$.
+// ValidateCredKey verifies that key matches ^[A-Za-z_][A-Za-z0-9_]*$ and is not
+// a reserved system or dynamic-loader environment variable.
 func ValidateCredKey(key string) error {
 	if !validCredKeyRe.MatchString(key) {
 		return fmt.Errorf("invalid credential key %q: must match ^[A-Za-z_][A-Za-z0-9_]*$", key)
+	}
+	upper := strings.ToUpper(key)
+	if strings.HasPrefix(upper, "LD_") || strings.HasPrefix(upper, "DYLD_") {
+		return fmt.Errorf("credential key %q is not allowed (reserved dynamic loader prefix)", key)
+	}
+	switch upper {
+	case "PATH", "HOME", "SHELL", "USER", "LOGNAME", "TMPDIR",
+		"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY":
+		return fmt.Errorf("credential key %q is not allowed (reserved system environment variable)", key)
 	}
 	return nil
 }

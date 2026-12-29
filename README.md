@@ -1,14 +1,18 @@
 # dotdev
 
-A lightweight Go CLI for reproducible, directory-scoped Ubuntu `26.04` dev containers on macOS — plus a shared **NVIDIA OpenShell** sandbox for running AI agent CLIs on the same Docker Desktop VM.
+A lightweight Go CLI for managing isolated **NVIDIA OpenShell** AI agent workspaces on macOS over a single Docker Desktop VM.
 
-For architecture, wiring diagram, and full specification, see [DESIGN.md](./DESIGN.md). For contributor and agent guidance, see [AGENTS.md](./AGENTS.md).
+For architecture, wiring diagram, and specification, see [DESIGN.md](./DESIGN.md). For contributor and agent guidance, see [AGENTS.md](./AGENTS.md).
 
 ## Prerequisites
 
 - macOS (Apple Silicon `arm64` or Intel `amd64`)
-- [Docker Desktop for Mac](https://docs.docker.com/desktop/setup/install/mac-install/) running
-  - For OpenShell, enable **Settings → Resources → Network → Enable host networking**.
+- [Docker Desktop for Mac](https://docs.docker.com/desktop/setup/install/mac-install/) running with **Settings → Resources → Network → Enable host networking**
+- OpenShell gateway config in `/opt/homebrew/var/openshell/gateway.toml` (then `brew services restart openshell`):
+  ```toml
+  [openshell.drivers.docker]
+  allow_driver_config = true
+  ```
 - Go `1.26+` and [`just`](https://github.com/casey/just) (only if building from source)
 
 ## Install
@@ -17,67 +21,48 @@ For architecture, wiring diagram, and full specification, see [DESIGN.md](./DESI
 curl -fsSL https://raw.githubusercontent.com/tarek-hanna/rnd-dotdev/main/install.sh | sh
 ```
 
-Installs to `~/.local/bin/dotdev` (override with `INSTALL_DIR` or pin with `DOTDEV_VERSION=<tag>`). Update later with:
+Installs to `~/.local/bin/dotdev` (override with `INSTALL_DIR` or pin with `DOTDEV_VERSION=<tag>`).
 
 ```bash
 dotdev update --check   # check for a newer release
 dotdev update           # download, verify SHA-256, and replace binary
-```
-
-Optional Fish completions:
-
-```fish
-mkdir -p ~/.config/fish/completions
-dotdev completion fish > ~/.config/fish/completions/dotdev.fish
+dotdev doctor           # verify host prerequisites
 ```
 
 ## Quick Start
 
-### Per-Directory Dev Containers
+```bash
+dotdev creds set OPENROUTER_API_KEY --allow-host openrouter.ai
+dotdev creds set GH_TOKEN --allow-host api.github.com --allow-host github.com
+
+mkdir my-workspace && cd my-workspace
+dotdev init             # scaffolds .dotdev.yml, .dotdev.lock, .gitignore
+dotdev start            # creates dotdev-my-workspace sandbox + persistent volumes
+dotdev status           # inspect gateway, sandbox, volumes, and creds
+```
+
+Run agents and commands (pass `-n` / `--name <workspace>` to target from any directory):
 
 ```bash
-cd /path/to/project
-dotdev init             # scaffolds .dotdev.lock, .dotdev.yml, .env, .gitignore
-dotdev start            # builds ubuntu:26.04 image & mounts cwd -> /workspace
-dotdev shell            # opens interactive shell in /workspace
+dotdev agent opencode            # run OpenCode CLI
+dotdev agent --remote opencode   # OpenCode service + Tailscale HTTPS + pairing URL
+dotdev agent agy                 # run Antigravity CLI (agy)
+dotdev remote stop opencode      # tear down Tailscale serve + port forward
+dotdev exec ls -la               # run a command in /workspace
+dotdev shell                     # open an interactive shell in /workspace
 ```
 
-Common commands (pass `-n` / `--name <name>` to target from any directory):
+Lifecycle commands:
 
 ```bash
-dotdev exec ls -la      # run a command in /workspace
-dotdev stop             # stop container
-dotdev restart          # restart container (does not reload .dotdev.yml)
-dotdev rebuild          # reload .dotdev.yml/.env, rebuild & recreate
-dotdev delete --force   # remove container & dotdev-managed resources
-dotdev list             # (alias: ls) show all tracked containers
+dotdev list                      # (alias: ls) show all tracked workspaces
+dotdev stop                      # stop sandbox (preserves state & volumes)
+dotdev restart                   # restart sandbox (does not reload .dotdev.yml)
+dotdev rebuild                   # recreate sandbox from .dotdev.yml (volumes & creds preserved)
+dotdev delete                    # (alias: down) remove sandbox (keeps volumes unless --volumes)
 ```
 
-### OpenShell Agent Sandbox
-
-Release builds pull the slim base image from GHCR automatically, mount persistent volumes at `/workspace/projects` and `/workspace/config`, and install `opencode` and `agy` after sandbox creation.
-
-Prerequisite in `/opt/homebrew/var/openshell/gateway.toml` (then `brew services restart openshell`):
-
-```toml
-[openshell.drivers.docker]
-allow_driver_config = true
-```
-
-```bash
-dotdev openshell init
-dotdev openshell status
-dotdev openshell creds set OPENROUTER_API_KEY --allow-host openrouter.ai
-dotdev openshell creds set GH_TOKEN --allow-host api.github.com --allow-host github.com
-
-dotdev openshell agent opencode           # run OpenCode CLI
-dotdev openshell agent --remote opencode  # OpenCode service + Tailscale HTTPS + pairing URL
-dotdev openshell agent agy                # run Antigravity CLI (agy)
-dotdev openshell remote stop opencode     # tear down Tailscale serve + port forward
-dotdev openshell shell                    # shell into /workspace
-```
-
-Other commands: `creds list|remove`, `config show|get|set`, `agent [--remote] <opencode|agy|copilot> [-- args]`, `remote start|stop|status`, `stop`, `down [--volumes]`, `rebuild`.
+Other commands: `creds set [--global|--workspace <name>]`, `creds list`, `creds remove [--workspace <name>] [--force]`, `config show|get|set`, `doctor`, `version`.
 
 ## Fork & Develop Locally
 
@@ -96,8 +81,8 @@ just openshell-build-image  # build local dotdev/openshell-agent:latest base ima
 | `just setup` | Download and tidy Go dependencies |
 | `just fmt` | Format Go files (`gofmt -w .`) |
 | `just lint` | Run `go vet ./...` (and `golangci-lint` if installed) |
-| `just test` | Run Go unit tests (`go test ./...`) |
+| `just test [ARGS]` | Run Go unit tests (`go test [ARGS] ./...`) |
 | `just build` | Compile `./dotdev` with version/commit `ldflags` |
 | `just install` | Build and install to `~/.local/bin/dotdev` |
 | `just openshell-build-image` | Build local `dotdev/openshell-agent:latest` base image |
-| `just openshell-clean` | Remove OpenShell leftovers (leaves Phase 1 containers untouched) |
+| `just openshell-clean` | Remove OpenShell leftovers |

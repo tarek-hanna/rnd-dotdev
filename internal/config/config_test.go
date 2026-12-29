@@ -3,253 +3,129 @@ package config
 import (
 	"os"
 	"path/filepath"
-	"reflect"
+	"strings"
 	"testing"
 )
 
 func TestLoadConfigMissingReturnsDefault(t *testing.T) {
-	dir := t.TempDir()
-	cfg, err := LoadConfig(dir)
+	cfg, err := LoadConfig(t.TempDir())
 	if err != nil {
-		t.Fatalf("LoadConfig() error = %v", err)
+		t.Fatalf("LoadConfig failed: %v", err)
 	}
-	if cfg.Image != DefaultImage {
-		t.Errorf("Image = %q, want %q", cfg.Image, DefaultImage)
-	}
-	if cfg.Shell != DefaultShell {
-		t.Errorf("Shell = %q, want %q", cfg.Shell, DefaultShell)
-	}
-	if cfg.Env == nil {
-		t.Errorf("Env should be non-nil empty map")
+	if cfg.Name != "" || len(cfg.Packages) != 0 || cfg.Network.AllowRegistries {
+		t.Fatalf("unexpected non-empty defaults: %+v", cfg)
 	}
 }
 
-func TestLoadConfigParsesAndFillsDefaults(t *testing.T) {
+func TestLoadConfigParsesWorkspace(t *testing.T) {
 	dir := t.TempDir()
-	content := `
+	raw := `name: work-product-a
+base_image: ghcr.io/example/base:1.0.0
 packages:
-  - git
-  - jq
-env:
-  FOO: bar
-ports:
-  - "3000:3000"
-volumes:
-  - "cache:/var/cache/apt"
+  - build-essential
+network:
+  allow_registries: true
+  allow_hosts:
+    - api.nuget.org
+  binaries:
+    - /home/agent/.local/go/bin/go
+creds:
+  global:
+    - OPENROUTER_API_KEY
+  workspace:
+    - GH_TOKEN_A
+forwards:
+  - name: web
+    port: 5173
 `
-	if err := os.WriteFile(filepath.Join(dir, ConfigFileName), []byte(content), 0o644); err != nil {
-		t.Fatal(err)
+	if err := os.WriteFile(filepath.Join(dir, ConfigFileName), []byte(raw), 0o644); err != nil {
+		t.Fatalf("write config: %v", err)
 	}
-
 	cfg, err := LoadConfig(dir)
 	if err != nil {
-		t.Fatalf("LoadConfig() error = %v", err)
+		t.Fatalf("LoadConfig failed: %v", err)
 	}
-	if cfg.Image != DefaultImage || cfg.Shell != DefaultShell {
-		t.Errorf("defaults not applied: image=%q shell=%q", cfg.Image, cfg.Shell)
+	if cfg.Name != "work-product-a" {
+		t.Fatalf("Name = %q, want work-product-a", cfg.Name)
 	}
-	if !reflect.DeepEqual(cfg.Packages, []string{"git", "jq"}) {
-		t.Errorf("Packages = %v, want [git jq]", cfg.Packages)
+	if cfg.BaseImage != "ghcr.io/example/base:1.0.0" {
+		t.Fatalf("BaseImage = %q", cfg.BaseImage)
 	}
-	if cfg.Env["FOO"] != "bar" {
-		t.Errorf("Env[FOO] = %q, want bar", cfg.Env["FOO"])
+	if !cfg.Network.AllowRegistries || len(cfg.Network.AllowHosts) != 1 || len(cfg.Network.Binaries) != 1 {
+		t.Fatalf("unexpected Network: %+v", cfg.Network)
+	}
+	if len(cfg.Creds.Global) != 1 || len(cfg.Creds.Workspace) != 1 {
+		t.Fatalf("unexpected Creds: %+v", cfg.Creds)
+	}
+	if len(cfg.Forwards) != 1 || cfg.Forwards[0].Port != 5173 {
+		t.Fatalf("unexpected Forwards: %+v", cfg.Forwards)
+	}
+}
+
+func TestLoadConfigValidation(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+	}{
+		{"forward port too high", "forwards:\n  - name: bad\n    port: 70000\n"},
+		{"forward port zero", "forwards:\n  - name: bad\n    port: 0\n"},
+		{"forward empty name", "forwards:\n  - name: \"\"\n    port: 5173\n"},
+		{"base_image leading dash", "base_image: \"--bad\"\n"},
+		{"base_image whitespace", "base_image: \"ubuntu 26.04\"\n"},
+		{"binary relative path", "network:\n  binaries:\n    - bin/node\n"},
+		{"binary whitespace", "network:\n  binaries:\n    - \"/usr/bin/my tool\"\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, ConfigFileName), []byte(tc.raw), 0o644); err != nil {
+				t.Fatalf("write config: %v", err)
+			}
+			if _, err := LoadConfig(dir); err == nil {
+				t.Fatalf("expected validation error for %s", tc.name)
+			}
+		})
 	}
 }
 
 func TestWriteStarterFilesNeverOverwrites(t *testing.T) {
 	dir := t.TempDir()
-	envPath := filepath.Join(dir, EnvFileName)
-	customEnv := "CUSTOM=1\n"
-	if err := os.WriteFile(envPath, []byte(customEnv), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	createdEnv, createdCfg, err := WriteStarterFiles(dir)
+	created, err := WriteStarterFiles(dir)
 	if err != nil {
-		t.Fatalf("WriteStarterFiles() error = %v", err)
+		t.Fatalf("WriteStarterFiles failed: %v", err)
 	}
-	if createdEnv {
-		t.Errorf("createdEnv = true, want false")
+	if !created {
+		t.Fatal("expected starter config to be created")
 	}
-	if !createdCfg {
-		t.Errorf("createdCfg = false, want true")
-	}
-
-	gotEnv, err := os.ReadFile(envPath)
+	data, err := os.ReadFile(filepath.Join(dir, ConfigFileName))
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("read starter: %v", err)
 	}
-	if string(gotEnv) != customEnv {
-		t.Errorf("existing .env overwritten: got %q, want %q", string(gotEnv), customEnv)
+	for _, want := range []string{"# - /home/agent/.local/go/bin/go", "# - /home/agent/.bun/bin/bun", "# - /home/agent/.local/bin/uv"} {
+		if !strings.Contains(string(data), want) {
+			t.Fatalf("starter config missing %q", want)
+		}
 	}
-
-	// Second call creates neither.
-	createdEnv, createdCfg, err = WriteStarterFiles(dir)
+	created2, err := WriteStarterFiles(dir)
 	if err != nil {
-		t.Fatalf("second WriteStarterFiles() error = %v", err)
+		t.Fatalf("second WriteStarterFiles failed: %v", err)
 	}
-	if createdEnv || createdCfg {
-		t.Errorf("expected no files created on second call, got env=%v cfg=%v", createdEnv, createdCfg)
+	if created2 {
+		t.Fatal("expected existing config not to be overwritten")
 	}
 }
 
-func TestLoadDotEnv(t *testing.T) {
-	dir := t.TempDir()
-	// Missing file returns empty map without error.
-	m, err := LoadDotEnv(dir)
-	if err != nil || len(m) != 0 {
-		t.Fatalf("missing .env: got map=%v err=%v", m, err)
+func TestSanitizeName(t *testing.T) {
+	cases := map[string]string{
+		"My_Project":     "my-project",
+		"  hello.world ": "hello-world",
+		"---":            "workspace",
+		"":               "workspace",
+		"Work--A":        "work-a",
 	}
-
-	content := `
-# comment line
-PLAIN=value
-export EXPORTED=hello
-DOUBLE="quoted $(not_expanded)"
-SINGLE='single value'
-EMPTY=
-`
-	if err := os.WriteFile(filepath.Join(dir, EnvFileName), []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	m, err = LoadDotEnv(dir)
-	if err != nil {
-		t.Fatalf("LoadDotEnv() error = %v", err)
-	}
-	want := map[string]string{
-		"PLAIN":    "value",
-		"EXPORTED": "hello",
-		"DOUBLE":   "quoted $(not_expanded)",
-		"SINGLE":   "single value",
-		"EMPTY":    "",
-	}
-	if !reflect.DeepEqual(m, want) {
-		t.Errorf("LoadDotEnv() = %#v, want %#v", m, want)
-	}
-}
-
-func TestMergeEnvPrecedence(t *testing.T) {
-	cfgEnv := map[string]string{"A": "cfg", "B": "cfg", "C": "cfg"}
-	dotEnv := map[string]string{"B": "dotenv", "C": "dotenv"}
-	cliEnv := []string{"C=cli", "D=cli"}
-
-	got, err := MergeEnv(cfgEnv, dotEnv, cliEnv)
-	if err != nil {
-		t.Fatalf("MergeEnv() error = %v", err)
-	}
-	want := []string{"A=cfg", "B=dotenv", "C=cli", "D=cli"}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("MergeEnv() = %v, want %v", got, want)
-	}
-
-	if _, err := MergeEnv(nil, nil, []string{"NOEQUALS"}); err == nil {
-		t.Errorf("expected error for invalid cliEnv item")
-	}
-}
-
-func TestSanitizeNameAndDeriveName(t *testing.T) {
-	tests := []struct {
-		in   string
-		want string
-	}{
-		{"My App!", "my-app"},
-		{"---foo_bar.1---", "foo_bar.1"},
-		{"...", "dotdev"},
-		{"", "dotdev"},
-		{"  RND-DotDev  ", "rnd-dotdev"},
-	}
-	for _, tc := range tests {
-		if got := SanitizeName(tc.in); got != tc.want {
-			t.Errorf("SanitizeName(%q) = %q, want %q", tc.in, got, tc.want)
-		}
-	}
-	if got := DeriveName("/Users/tarek/work/My Project"); got != "my-project" {
-		t.Errorf("DeriveName() = %q, want my-project", got)
-	}
-}
-
-func TestParsePortSpec(t *testing.T) {
-	tests := []struct {
-		raw     string
-		want    PortSpec
-		wantStr string
-	}{
-		{
-			raw:     "3000:3000",
-			want:    PortSpec{HostIP: "127.0.0.1", HostPort: "3000", ContainerPort: "3000", Protocol: "tcp"},
-			wantStr: "127.0.0.1:3000:3000",
-		},
-		{
-			raw:     "127.0.0.1:3000:3000",
-			want:    PortSpec{HostIP: "127.0.0.1", HostPort: "3000", ContainerPort: "3000", Protocol: "tcp"},
-			wantStr: "127.0.0.1:3000:3000",
-		},
-		{
-			raw:     "0.0.0.0:3000:3000/tcp",
-			want:    PortSpec{HostIP: "0.0.0.0", HostPort: "3000", ContainerPort: "3000", Protocol: "tcp"},
-			wantStr: "0.0.0.0:3000:3000",
-		},
-		{
-			raw:     "8080:80/udp",
-			want:    PortSpec{HostIP: "127.0.0.1", HostPort: "8080", ContainerPort: "80", Protocol: "udp"},
-			wantStr: "127.0.0.1:8080:80/udp",
-		},
-	}
-
-	for _, tc := range tests {
-		got, err := ParsePortSpec(tc.raw)
-		if err != nil {
-			t.Errorf("ParsePortSpec(%q) error = %v", tc.raw, err)
-			continue
-		}
-		if got != tc.want {
-			t.Errorf("ParsePortSpec(%q) = %+v, want %+v", tc.raw, got, tc.want)
-		}
-		if got.String() != tc.wantStr {
-			t.Errorf("(%+v).String() = %q, want %q", got, got.String(), tc.wantStr)
-		}
-	}
-
-	for _, bad := range []string{"", "3000", "99999:80", "127.0.0.1:80:80/sctp", "badip:80:80"} {
-		if _, err := ParsePortSpec(bad); err == nil {
-			t.Errorf("expected error for invalid port spec %q", bad)
-		}
-	}
-}
-
-func TestParseVolumeSpec(t *testing.T) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	tests := []struct {
-		raw  string
-		want VolumeSpec
-	}{
-		{"cache:/var/cache/apt", VolumeSpec{Source: "cache", Target: "/var/cache/apt", IsBind: false}},
-		{"cache:/var/cache/apt:ro", VolumeSpec{Source: "cache", Target: "/var/cache/apt", Mode: "ro", IsBind: false}},
-		{"/host/path:/path", VolumeSpec{Source: "/host/path", Target: "/path", IsBind: true}},
-		{"/host/path:/path:rw", VolumeSpec{Source: "/host/path", Target: "/path", Mode: "rw", IsBind: true}},
-		{"./rel:/path", VolumeSpec{Source: "./rel", Target: "/path", IsBind: true}},
-		{"~/host:/path", VolumeSpec{Source: filepath.Join(home, "host"), Target: "/path", IsBind: true}},
-	}
-
-	for _, tc := range tests {
-		got, err := ParseVolumeSpec(tc.raw)
-		if err != nil {
-			t.Errorf("ParseVolumeSpec(%q) error = %v", tc.raw, err)
-			continue
-		}
-		if got != tc.want {
-			t.Errorf("ParseVolumeSpec(%q) = %+v, want %+v", tc.raw, got, tc.want)
-		}
-	}
-
-	for _, bad := range []string{"", "onlyone", "a:b:c:d", "src:relative", "src:/dst:invalid"} {
-		if _, err := ParseVolumeSpec(bad); err == nil {
-			t.Errorf("expected error for invalid volume spec %q", bad)
+	for in, want := range cases {
+		if got := SanitizeName(in); got != want {
+			t.Errorf("SanitizeName(%q) = %q, want %q", in, got, want)
 		}
 	}
 }

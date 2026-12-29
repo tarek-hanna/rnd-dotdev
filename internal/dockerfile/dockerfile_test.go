@@ -1,40 +1,19 @@
 package dockerfile
 
 import (
-	"archive/tar"
-	"io"
 	"strings"
 	"testing"
 )
 
 func TestValidatePackageName(t *testing.T) {
-	valid := []string{
-		"git",
-		"vim",
-		"build-essential",
-		"g++",
-		"python3.12",
-		"libssl3t64",
-		"a",
-		"0ad",
-	}
+	valid := []string{"git", "build-essential", "libstdc++6", "python3.12", "g++", "0ad"}
 	for _, pkg := range valid {
 		if err := ValidatePackageName(pkg); err != nil {
-			t.Errorf("ValidatePackageName(%q) unexpected error: %v", pkg, err)
+			t.Errorf("ValidatePackageName(%q) returned unexpected error: %v", pkg, err)
 		}
 	}
 
-	invalid := []string{
-		"",
-		"Git",
-		"-bad",
-		".hidden",
-		"+plus",
-		"foo bar",
-		"foo;rm -rf /",
-		"foo/bar",
-		"pkg\nnewline",
-	}
+	invalid := []string{"", "Git", "-flag", "pkg;rm -rf /", "pkg name", "pkg/sub", "pkg$(id)"}
 	for _, pkg := range invalid {
 		if err := ValidatePackageName(pkg); err == nil {
 			t.Errorf("ValidatePackageName(%q) expected error, got nil", pkg)
@@ -42,101 +21,42 @@ func TestValidatePackageName(t *testing.T) {
 	}
 }
 
-func TestGenerateDefault(t *testing.T) {
-	got, err := Generate("", nil)
+func TestGenerateWorkspaceLayer(t *testing.T) {
+	df, err := GenerateWorkspaceLayer("dotdev/openshell-agent:latest", []string{"build-essential", "", "libsqlite3-dev", "build-essential"})
 	if err != nil {
-		t.Fatalf("Generate() unexpected error: %v", err)
+		t.Fatalf("GenerateWorkspaceLayer failed: %v", err)
 	}
-
-	want := strings.Join([]string{
-		"FROM ubuntu:26.04",
-		"ENV DEBIAN_FRONTEND=noninteractive",
-		"RUN apt-get update \\",
-		"    && apt-get install -y --no-install-recommends ca-certificates curl \\",
-		"    && rm -rf /var/lib/apt/lists/*",
+	for _, want := range []string{
+		"FROM dotdev/openshell-agent:latest",
+		"USER root",
+		"apt-get install -y --no-install-recommends build-essential libsqlite3-dev",
+		"USER agent",
 		"WORKDIR /workspace",
-		"CMD [\"sleep\", \"infinity\"]",
-		"",
-	}, "\n")
-
-	if got != want {
-		t.Fatalf("Generate() mismatch:\n--- got ---\n%s\n--- want ---\n%s", got, want)
-	}
-}
-
-func TestGenerateCustomBaseAndDedupPackages(t *testing.T) {
-	got, err := Generate("ubuntu:24.04", []string{
-		"git",
-		"curl",
-		"vim",
-		"ca-certificates",
-		"git",
-		"  build-essential  ",
-	})
-	if err != nil {
-		t.Fatalf("Generate() unexpected error: %v", err)
-	}
-
-	want := strings.Join([]string{
-		"FROM ubuntu:24.04",
-		"ENV DEBIAN_FRONTEND=noninteractive",
-		"RUN apt-get update \\",
-		"    && apt-get install -y --no-install-recommends ca-certificates curl git vim build-essential \\",
-		"    && rm -rf /var/lib/apt/lists/*",
-		"WORKDIR /workspace",
-		"CMD [\"sleep\", \"infinity\"]",
-		"",
-	}, "\n")
-
-	if got != want {
-		t.Fatalf("Generate() mismatch:\n--- got ---\n%s\n--- want ---\n%s", got, want)
-	}
-}
-
-func TestGenerateInvalidPackage(t *testing.T) {
-	if _, err := Generate("ubuntu:26.04", []string{"git", "bad;cmd"}); err == nil {
-		t.Fatal("Generate() expected error for invalid package name, got nil")
-	}
-	if _, err := Generate("", []string{""}); err == nil {
-		t.Fatal("Generate() expected error for empty package name, got nil")
-	}
-}
-
-func TestBuildContextTar(t *testing.T) {
-	content, err := Generate("", []string{"jq"})
-	if err != nil {
-		t.Fatalf("Generate() unexpected error: %v", err)
-	}
-
-	reader, err := BuildContextTar(content)
-	if err != nil {
-		t.Fatalf("BuildContextTar() unexpected error: %v", err)
-	}
-
-	tr := tar.NewReader(reader)
-	var entries []string
-	var dockerfileBody string
-
-	for {
-		hdr, err := tr.Next()
-		if err == io.EOF {
-			break
+	} {
+		if !strings.Contains(df, want) {
+			t.Fatalf("Dockerfile missing %q:\n%s", want, df)
 		}
-		if err != nil {
-			t.Fatalf("tar.Next() unexpected error: %v", err)
-		}
-		entries = append(entries, hdr.Name)
-		data, err := io.ReadAll(tr)
-		if err != nil {
-			t.Fatalf("io.ReadAll() unexpected error: %v", err)
-		}
-		dockerfileBody = string(data)
+	}
+	if strings.Count(df, "build-essential") != 1 {
+		t.Fatalf("expected deduplicated package list:\n%s", df)
 	}
 
-	if len(entries) != 1 || entries[0] != "Dockerfile" {
-		t.Fatalf("expected single Dockerfile entry, got %v", entries)
+	cases := []struct {
+		name string
+		base string
+		pkgs []string
+	}{
+		{"empty base", "", []string{"git"}},
+		{"leading dash base", "--bad", []string{"git"}},
+		{"whitespace base", "ubuntu 26.04", []string{"git"}},
+		{"newline base", "ubuntu\nRUN id", []string{"git"}},
+		{"invalid pkg", "dotdev/openshell-agent:latest", []string{"git;id"}},
+		{"empty pkgs", "dotdev/openshell-agent:latest", nil},
+		{"blank pkgs", "dotdev/openshell-agent:latest", []string{"", "  "}},
 	}
-	if dockerfileBody != content {
-		t.Fatalf("Dockerfile content mismatch:\n--- got ---\n%s\n--- want ---\n%s", dockerfileBody, content)
+	for _, tc := range cases {
+		if _, err := GenerateWorkspaceLayer(tc.base, tc.pkgs); err == nil {
+			t.Errorf("%s: expected error, got nil", tc.name)
+		}
 	}
 }

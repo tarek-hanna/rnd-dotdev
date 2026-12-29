@@ -1,4 +1,4 @@
-# Base OpenShell agent sandbox image for `dotdev openshell`.
+# Base OpenShell agent sandbox image for `dotdev`.
 #
 # Published as a multi-arch base image on GHCR by the release workflow and also
 # buildable locally via `just openshell-build-image`. Only baseline OSS tooling
