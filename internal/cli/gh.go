@@ -59,7 +59,7 @@ func newGHConfigShowCmd() *cobra.Command {
 			out := cmd.OutOrStdout()
 			fmt.Fprintf(out, "username: %s\n", emptyDash(cfg.Username))
 			fmt.Fprintf(out, "email:    %s\n", emptyDash(cfg.Email))
-			fmt.Fprintf(out, "alias:    %s\n", emptyDash(cfg.Alias))
+			fmt.Fprintf(out, "key:      %s\n", emptyDash(cfg.Alias))
 			return nil
 		},
 	}
@@ -181,7 +181,7 @@ func printSigningSummary(out io.Writer, scope string, cfg *openshell.GHConfig) {
 	fmt.Fprintf(out, "Configured SSH commit signing (%s):\n", label)
 	fmt.Fprintf(out, "  Username:   %s\n", cfg.Username)
 	fmt.Fprintf(out, "  Email:      %s\n", cfg.Email)
-	fmt.Fprintf(out, "  Alias:      %s\n", cfg.Alias)
+	fmt.Fprintf(out, "  Key:        %s\n", cfg.Alias)
 	fmt.Fprintf(out, "  Public key:\n%s\n", cfg.PubKey)
 	fmt.Fprintln(out, "Register this public key on GitHub as Key type: Signing Key (not Authentication Key):")
 	fmt.Fprintln(out, "  https://github.com/settings/ssh/new")
@@ -246,7 +246,7 @@ func newGHSignCreateCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&alias, "alias", openshell.DefaultSigningAlias, "Signing key alias/filename")
+	cmd.Flags().StringVar(&alias, "key", openshell.DefaultSigningAlias, "Signing key name/filename")
 	cmd.Flags().StringVar(&username, "username", "", "Git commit user.name (defaults to saved config or host git config)")
 	cmd.Flags().StringVar(&email, "email", "", "Git commit user.email (must be verified on GitHub)")
 	cmd.Flags().BoolVar(&globalFlag, "global", true, "Store as global signing configuration")
@@ -305,7 +305,7 @@ func newGHSignImportCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&srcPath, "path", "", "Path to the private SSH signing key file to import")
-	cmd.Flags().StringVar(&alias, "alias", openshell.DefaultSigningAlias, "Signing key alias/filename")
+	cmd.Flags().StringVar(&alias, "key", openshell.DefaultSigningAlias, "Signing key name/filename")
 	cmd.Flags().StringVar(&username, "username", "", "Git commit user.name (defaults to saved config or host git config)")
 	cmd.Flags().StringVar(&email, "email", "", "Git commit user.email (must be verified on GitHub)")
 	cmd.Flags().BoolVar(&globalFlag, "global", true, "Store as global signing configuration")
