@@ -18,7 +18,7 @@ jobs:
     container:
       image: semgrep/semgrep
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install just
         run: |
@@ -28,7 +28,7 @@ jobs:
         run: just semgrep --sarif --output semgrep.sarif
 
       - name: Upload Semgrep SARIF to GitHub Security
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@6c5e0c29fc5fd9142d11e4ec66d615dd8aeeb0fc # v3
         if: always()
         with:
           sarif_file: semgrep.sarif
@@ -38,21 +38,31 @@ jobs:
     name: Trivy FS & Secret Scan
     if: github.repository == 'tarek-hanna/rnd-dotdev'
     runs-on: ubuntu-latest
+    env:
+      TRIVY_VERSION: "0.77.0"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install just
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends just
 
-      - name: Install Trivy CLI
+      - name: Install Trivy CLI (SHA-256 verified)
         run: |
-          curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin
+          set -euo pipefail
+          TARBALL="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          CHECKSUMS="trivy_${TRIVY_VERSION}_checksums.txt"
+          BASE_URL="https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}"
+          curl -fsSL "${BASE_URL}/${TARBALL}" -o "/tmp/${TARBALL}"
+          curl -fsSL "${BASE_URL}/${CHECKSUMS}" -o "/tmp/${CHECKSUMS}"
+          (cd /tmp && sha256sum -c --ignore-missing "${CHECKSUMS}")
+          tar -xzf "/tmp/${TARBALL}" -C /usr/local/bin trivy
+          rm -f "/tmp/${TARBALL}" "/tmp/${CHECKSUMS}"
 
       - name: Run Trivy Scan (Vulns, Misconfigs, Secrets)
         run: just trivy --format sarif --output trivy.sarif
 
       - name: Upload Trivy SARIF to GitHub Security
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@6c5e0c29fc5fd9142d11e4ec66d615dd8aeeb0fc # v3
         if: always()
         with:
           sarif_file: trivy.sarif
