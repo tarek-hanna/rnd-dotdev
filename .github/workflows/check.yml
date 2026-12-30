@@ -5,7 +5,7 @@ on:
 
 jobs:
   verify:
-    name: Lint, test, and build
+    name: lint, test, and build
     if: github.repository == 'tarek-hanna/rnd-dotdev'
     runs-on: ubuntu-latest
     steps:

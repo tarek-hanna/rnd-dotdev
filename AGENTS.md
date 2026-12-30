@@ -19,7 +19,7 @@ internal/
   version/                     ldflags build metadata
 .github/
   rulesets.json                Branch protection rules for main
-  workflows/                   check.yml, pr.yml, release.yml, ruleset.yml, sign.yml
+  workflows/                   check.yml, pr.yml, release.yml, ruleset.yml, security.yml, sign.yml
 DESIGN.md                      Architecture, Mermaid wiring diagram, and design decisions
 Justfile                       Standard dev recipes
 ```
@@ -61,7 +61,7 @@ just openshell-clean        # stop/uninstall OpenShell leftovers
 8. **Installer download hosts:** `opencode` fetches from `registry.npmjs.org`; `agy` queries `antigravity-cli-auto-updater-974169037036.us-central1.run.app` and downloads tarballs from `storage.googleapis.com`.
 9. **`config set allow_hosts` replaces:** passing a value replaces the entire list (no `+host` append syntax).
 10. **Persistent OpenShell volumes:** `/workspace/projects` (`dotdev-<name>-projects`) and `/workspace/config` (`dotdev-<name>-config`) are labeled with `openshell.ai/sandbox-attachable=true`, `openshell.ai/sandbox-attachable-workspace=default`, `com.dotdev.managed=true`, and `com.dotdev.workspace=<name>`. Both mountpoints must be pre-created owned by `agent:agent` (`1000:1000`) in `docker/openshell-agent.Dockerfile`.
-11. **Signature verification on PRs only:** `.github/workflows/sign.yml` runs on `pull_request` (and `workflow_dispatch`), not `push` to `main`. Required check contexts in `.github/rulesets.json` are `"ci / Lint, test, and build"` and `"Verify commit signatures"`.
+11. **Signature verification on PRs only:** `.github/workflows/sign.yml` runs on `pull_request` (and `workflow_dispatch`), not `push` to `main`. Required check contexts in `.github/rulesets.json` are `"check / lint, test, and build"` and `"Verify commit signatures"`.
 12. **Do not commit:** `.dotdev.lock`, `.env`, or `./dotdev`.
 
 ## 5. Checklist Before Finishing Any Change

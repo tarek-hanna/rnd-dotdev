@@ -5,6 +5,6 @@ on:
     branches: [main]
 
 jobs:
-  ci:
+  check:
     if: github.repository == 'tarek-hanna/rnd-dotdev'
     uses: ./.github/workflows/check.yml
