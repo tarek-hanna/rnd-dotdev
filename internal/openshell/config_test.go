@@ -141,6 +141,35 @@ func TestLoadSaveConfigRoundTrip(t *testing.T) {
 	}
 }
 
+func TestLoadConfigMergesDefaultAllowHosts(t *testing.T) {
+	dir := t.TempDir()
+	cfg := DefaultConfig()
+	cfg.AllowHosts = []string{"github.com", "custom.example.com", "GITHUB.COM"}
+	if err := cfg.SaveTo(dir); err != nil {
+		t.Fatalf("SaveTo failed: %v", err)
+	}
+
+	loaded, err := LoadConfigFrom(dir)
+	if err != nil {
+		t.Fatalf("LoadConfigFrom failed: %v", err)
+	}
+	seen := make(map[string]bool, len(loaded.AllowHosts))
+	for _, h := range loaded.AllowHosts {
+		if seen[h] {
+			t.Fatalf("duplicate host %q in loaded AllowHosts: %v", h, loaded.AllowHosts)
+		}
+		seen[h] = true
+	}
+	for _, want := range defaultAllowHosts {
+		if !seen[want] {
+			t.Fatalf("expected default host %q to be merged on load, got %v", want, loaded.AllowHosts)
+		}
+	}
+	if !seen["custom.example.com"] {
+		t.Fatalf("expected custom host to be preserved on load, got %v", loaded.AllowHosts)
+	}
+}
+
 func TestEffectiveAllowHosts(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.AllowHosts = []string{"github.com", "API.GITHUB.COM", "github.com"}
