@@ -33,6 +33,9 @@ just setup                  # go mod download && go mod tidy
 just fmt                    # gofmt -w .
 just lint                   # go vet ./... (+ golangci-lint if installed)
 just test                   # go test ./...
+just semgrep                # Semgrep SAST scan
+just trivy                  # Trivy vuln, misconfig, and secret scan
+just security               # run semgrep + trivy
 just build                  # go build with version/commit ldflags -> ./dotdev
 just install                # build + install to ~/.local/bin/dotdev (override with INSTALL_DIR)
 just openshell-build-image  # docker build -f docker/openshell-agent.Dockerfile -t dotdev/openshell-agent:latest .
@@ -67,7 +70,7 @@ just openshell-clean        # stop/uninstall OpenShell leftovers
 ## 5. Checklist Before Finishing Any Change
 
 1. Update code and matching unit tests.
-2. Run `just fmt && just lint && just build && just test`.
+2. Run `just fmt && just lint && just build && just test` (and `just security` when Semgrep/Trivy are installed).
 3. If `GeneratePolicyYAML` changed, validate offline with `openshell policy lint`.
 4. If CLI UX, flags, or architecture changed, update `README.md`, `DESIGN.md`, and `AGENTS.md`.
 5. If `docker/openshell-agent.Dockerfile` tools, paths, or constraints changed, keep `docker/AGENT_CONTEXT.md` in sync.
@@ -76,6 +79,6 @@ just openshell-clean        # stop/uninstall OpenShell leftovers
 ## 6. Pull Request Workflow
 
 1. Fetch and rebase onto the latest `origin/main` before opening or updating a PR (`git fetch origin main && git rebase origin/main`) and resolve any conflicts.
-2. Run `just fmt && just lint && just build && just test` before committing.
+2. Run `just fmt && just lint && just build && just test` (and `just security` when available) before committing.
 3. Commit with SSH signing enabled so GitHub verifies every commit (required check: `Verify commit signatures`).
 4. Push the branch and open the PR using `.github/pull_request_template.md`, filling every section (`Done`, `QA`, `Ticket`, `Documentation`, `Screenshots`). Use `N/A` when a section does not apply rather than deleting or replacing the template.
