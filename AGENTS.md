@@ -56,7 +56,7 @@ just openshell-clean        # stop/uninstall OpenShell leftovers
 3. **OpenShell Homebrew `0.1.13`:** omits `openshell-driver-docker`. `internal/openshell/client.go` downloads prebuilt `v0.1.12` into `~/.local/libexec/openshell/openshell-driver-docker`.
 4. **OpenShell host networking:** Docker Desktop must have **Settings → Resources → Network → Enable host networking** enabled so `openshell-supervisor` reaches `https://127.0.0.1:17670`.
 5. **Gateway config:** `[openshell.drivers.docker]` (plural) with `allow_driver_config = true` in `/opt/homebrew/var/openshell/gateway.toml`. Run `dotdev doctor` after `brew upgrade openshell`.
-6. **Policy schema:** `policy.yaml` uses numeric `run_as_user`/`run_as_group: "1000"` and `read_write: [/workspace, /tmp, /dev/null, /home/agent]` (never symlinked subdirs like `/home/agent/.gemini`). Validate offline with `openshell policy lint <file>`.
+6. **Policy schema:** `policy.yaml` uses numeric `run_as_user`/`run_as_group: "1000"` and `read_write: [/workspace, /tmp, /dev/null, /dev/ptmx, /dev/pts, /home/agent]` (never symlinked subdirs like `/home/agent/.gemini`). Validate offline with `openshell policy lint <file>`.
 7. **OpenShell L7 proxy `%2f` bug:** `ProvisionAgentCLIs` pipes `opencode.ai/v2/install` through `sed 's/%2f/\//g'` before `bash`.
 8. **Installer download hosts:** `opencode` fetches from `registry.npmjs.org`; `agy` queries `antigravity-cli-auto-updater-974169037036.us-central1.run.app` and downloads tarballs from `storage.googleapis.com`.
 9. **`config set allow_hosts` replaces:** passing a value replaces the entire list (no `+host` append syntax).
