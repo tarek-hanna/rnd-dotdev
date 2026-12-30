@@ -15,7 +15,7 @@ You are running inside an **OpenShell-managed Ubuntu `26.04` sandbox container**
 
 ## Preinstalled Tools
 - **System / CLI:** `bash`, `ca-certificates`, `curl`, `gh`, `git`, `jq`, `openssh-client`, `rg` (`ripgrep`).
-- **Agent CLIs:** `opencode` (`/home/agent/.opencode/bin/opencode`), `agy` (`/home/agent/.local/bin/agy`).
+- **Agent CLIs:** `opencode` (`/home/agent/.opencode/bin/opencode`), `agy` (`/home/agent/.local/bin/agy`), `copilot` (`/home/agent/.local/bin/copilot`).
 - **Not available at runtime:** `docker`, `sudo`, and root `apt install` (do not attempt package installs requiring root).
 
 ## Security & Network Boundaries
@@ -23,7 +23,7 @@ You are running inside an **OpenShell-managed Ubuntu `26.04` sandbox container**
   - Read-only: `/usr`, `/lib`, `/proc`, `/dev/urandom`, `/etc`, `/bin`, `/sbin`, `/var/log`.
   - Read-write: `/workspace`, `/tmp`, `/dev/null`, `/dev/ptmx`, `/dev/pts`, `/home/agent`.
 - **Network (default-deny L7 HTTPS proxy):**
-  - Outbound traffic is allowed **only** on HTTPS port `443` to explicitly allowlisted domains and binaries (`curl`, `gh`, `git`, `opencode`, `agy`, plus any workspace additions in `.dotdev.yml`).
+  - Outbound traffic is allowed **only** on HTTPS port `443` to explicitly allowlisted domains and binaries (`curl`, `gh`, `git`, `opencode`, `agy`, `copilot`, plus any workspace additions in `.dotdev.yml`).
   - Raw TCP/UDP ports and unlisted domains are blocked by `openshell-supervisor`.
 - **Credentials:** Do not write or ask for raw API tokens inside `/workspace/.env`. Provider credentials are managed externally by the operator via `dotdev creds set`.
 

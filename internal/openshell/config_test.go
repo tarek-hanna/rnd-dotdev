@@ -56,6 +56,8 @@ func TestDefaultConfig(t *testing.T) {
 	wantHosts := []string{
 		"github.com",
 		"api.github.com",
+		"raw.githubusercontent.com",
+		"release-assets.githubusercontent.com",
 		"api.githubcopilot.com",
 		"copilot-proxy.githubusercontent.com",
 		"openrouter.ai",
@@ -208,6 +210,7 @@ func TestGenerateYAMLAndTOML(t *testing.T) {
 		"openrouter.ai",
 		"registry.npmjs.org",
 		"/home/agent/.local/go/bin/go",
+		"/home/agent/.local/bin/copilot",
 		"/workspace",
 		"/home/agent",
 		`run_as_user: "1000"`,

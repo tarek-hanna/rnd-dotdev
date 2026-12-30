@@ -66,10 +66,10 @@ flowchart TB
   - `docker/openshell-agent.Dockerfile` ships only baseline OSS tooling, unprivileged `agent` (`1000:1000`, no `sudo`), pre-created `/workspace/projects` and `/workspace/config` mountpoints, `/home/agent/.opencode/bin`, and read-only `/etc/dotdev/AGENT_CONTEXT.md`.
   - Release builds inject `ghcr.io/tarek-hanna/rnd-dotdev/openshell-agent:<version>` via `-ldflags`; local builds default to `dotdev/openshell-agent:latest`. Remote images auto-pull when missing locally.
   - When `.dotdev.yml` defines `packages:`, `dotdev` layers them in memory (`USER root` → `apt-get` → `USER agent`) via `docker build` (no Docker SDK dependency).
-  - `ProvisionAgentCLIs` stays internal in Go code, links CLI session/config dirs into `/workspace/config` (erroring on non-empty target dirs instead of silently skipping), preserves user-customized `AGENTS.md` files, and installs `opencode` (rewriting `%2f` → `/` for OpenShell's L7 proxy) and `agy`.
+  - `ProvisionAgentCLIs` stays internal in Go code, links CLI session/config dirs into `/workspace/config` (erroring on non-empty target dirs instead of silently skipping), preserves user-customized `AGENTS.md` files, and installs `opencode` (rewriting `%2f` → `/` for OpenShell's L7 proxy), `agy`, and `copilot`.
 - **Policy & credential layering:**
   - Global baseline (`~/.config/dotdev/openshell/config.json`) + additive per-workspace overlay (`.dotdev.yml`) → `~/.config/dotdev/openshell/workspaces/<name>/policy.yaml`.
-  - Default `binaries` stay strict (`curl`, `git`, `gh`, `opencode`, `agy`); `.dotdev.yml` starter template lists commented examples for user-space toolchains (`node`, `npm`, `bun`, `uv`, `go`, `dotnet`).
+  - Default `binaries` stay strict (`curl`, `git`, `gh`, `opencode`, `agy`, `copilot`); `.dotdev.yml` starter template lists commented examples for user-space toolchains (`node`, `npm`, `bun`, `uv`, `go`, `dotnet`).
   - `registry.npmjs.org` is included in the global baseline even when `allow_registries: false` because `opencode.ai/v2/install` fetches from it.
   - `creds set` defaults to `--global` (`github`, `openrouter`) and supports `--workspace <name>` (`dotdev-ws-<name>-<key>`). Raw secrets never touch disk or argv. Removing a global credential warns/blocks when workspaces are tracked unless `--force`.
   - `policy.yaml` changes push live via `openshell policy set` for the active cwd workspace; provider attachment changes require `dotdev rebuild`.
