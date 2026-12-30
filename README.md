@@ -45,9 +45,9 @@ Run agents and commands (pass `-n` / `--name <workspace>` to target from any dir
 
 ```bash
 dotdev agent opencode            # run OpenCode CLI
+dotdev agent agy                 # run Antigravity CLI (agy)
+dotdev agent copilot             # run GitHub Copilot CLI
 dotdev agent --remote opencode   # OpenCode service + Tailscale HTTPS + pairing URL
-dotdev agent agy                # run Antigravity CLI (agy)
-dotdev agent copilot            # run GitHub Copilot CLI
 dotdev remote stop opencode      # tear down Tailscale serve + port forward
 dotdev exec ls -la               # run a command in /workspace
 dotdev shell                     # open an interactive shell in /workspace
@@ -63,7 +63,19 @@ dotdev rebuild                   # recreate sandbox from .dotdev.yml (volumes & 
 dotdev delete                    # remove sandbox (keeps volumes unless --volumes)
 ```
 
-Other commands: `creds set [--global|--workspace <name>]`, `creds list`, `creds remove [--workspace <name>] [--force]`, `gh config show|get|set <username|email>`, `gh sign create|import [--key <name>] [--username <name>] [--email <email>] [--global|-n <ws>]`, `gh sign show|remove [--global|-n <ws>]`, `config show|get|set`, `doctor`, `version`.
+### Other Commands
+
+| Command | Purpose |
+|---|---|
+| `dotdev creds set [--global \| --workspace <name>]` | Set a credential (global by default) |
+| `dotdev creds list` | List tracked credentials |
+| `dotdev creds remove [--workspace <name>] [--force]` | Remove a credential |
+| `dotdev gh config show \| get \| set <username \| email>` | View or update global GitHub identity |
+| `dotdev gh sign create \| import [--key <name>] [--username <name>] [--email <email>] [--global \| -n <ws>]` | Create or import an SSH commit signing key |
+| `dotdev gh sign show \| remove [--global \| -n <ws>]` | Show or remove the configured SSH signing key |
+| `dotdev config show \| get \| set` | View or update global OpenShell configuration |
+| `dotdev doctor` | Verify host prerequisites |
+| `dotdev version` | Print CLI version and commit |
 
 ## Fork & Develop Locally
 
