@@ -82,6 +82,12 @@ func newOpenshellRemoteStartCmd() *cobra.Command {
 			}
 
 			wsKey := remoteKeyFor(ws.Name, entry.Name)
+			if httpsPortOverride == 0 {
+				if chosen := nextFreeHTTPSPort(cfg, wsKey, entry.HTTPSPort); chosen != entry.HTTPSPort {
+					fmt.Fprintf(out, "Tailscale HTTPS port %d is in use by another workspace; using %d.\n", entry.HTTPSPort, chosen)
+					entry.HTTPSPort = chosen
+				}
+			}
 			if err := checkRemotePortConflict(cfg, wsKey, entry.Port, entry.HTTPSPort); err != nil {
 				return err
 			}
@@ -212,6 +218,22 @@ func newOpenshellRemoteStatusCmd() *cobra.Command {
 			return tw.Flush()
 		},
 	}
+}
+
+func nextFreeHTTPSPort(cfg *openshell.Config, selfKey string, start int) int {
+	used := make(map[int]struct{}, len(cfg.Remotes))
+	for key, r := range cfg.Remotes {
+		if key == selfKey {
+			continue
+		}
+		used[r.HTTPSPort] = struct{}{}
+	}
+	for p := start; p <= 65535; p++ {
+		if _, taken := used[p]; !taken {
+			return p
+		}
+	}
+	return start
 }
 
 func checkRemotePortConflict(cfg *openshell.Config, selfKey string, port, httpsPort int) error {
@@ -377,6 +399,12 @@ With --remote (placed before the agent name; supported for opencode only):
 
 			if !noRemote {
 				wsKey := remoteKeyFor(ws.Name, entry.Name)
+				if httpsPortOverride == 0 {
+					if chosen := nextFreeHTTPSPort(cfg, wsKey, entry.HTTPSPort); chosen != entry.HTTPSPort {
+						fmt.Fprintf(out, "Tailscale HTTPS port %d is in use by another workspace; using %d.\n", entry.HTTPSPort, chosen)
+						entry.HTTPSPort = chosen
+					}
+				}
 				if err := checkRemotePortConflict(cfg, wsKey, servicePort, entry.HTTPSPort); err != nil {
 					return err
 				}
