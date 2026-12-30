@@ -583,6 +583,9 @@ func (c *Client) CreateSandbox(ctx context.Context) error {
 	if err := c.ProvisionAgentCLIs(ctx); err != nil {
 		return err
 	}
+	if err := c.SyncGHSigning(ctx); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -653,6 +656,11 @@ if [ -f /etc/dotdev/AGENT_CONTEXT.md ]; then
       ln -sfn /etc/dotdev/AGENT_CONTEXT.md "${target}"
     fi
   done
+fi
+
+if [ -f /workspace/config/gitconfig ]; then
+  ln -sfn /workspace/config/gitconfig /workspace/.gitconfig
+  ln -sfn /workspace/config/gitconfig /home/agent/.gitconfig
 fi
 
 if ! command -v opencode >/dev/null 2>&1; then
