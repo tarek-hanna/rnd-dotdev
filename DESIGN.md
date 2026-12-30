@@ -70,6 +70,7 @@ flowchart TB
 - **Policy & credential layering:**
   - Global baseline (`~/.config/dotdev/openshell/config.json`) + additive per-workspace overlay (`.dotdev.yml`) → `~/.config/dotdev/openshell/workspaces/<name>/policy.yaml`.
   - Default `binaries` stay strict (`curl`, `git`, `gh`, `opencode`, `agy`, `copilot`); `.dotdev.yml` starter template lists commented examples for user-space toolchains (`node`, `npm`, `bun`, `uv`, `go`, `dotnet`).
+  - `LoadConfigFrom` automatically merges missing `defaultAllowHosts` (for `github`, `opencode`, `agy`, and `copilot`) into existing `config.json` files while preserving custom hosts, so upgrades stay aligned with built-in base image tools.
   - `registry.npmjs.org` is included in the global baseline even when `allow_registries: false` because `opencode.ai/v2/install` fetches from it.
   - `creds set` defaults to `--global` (`github`, `openrouter`) and supports `--workspace <name>` (`dotdev-ws-<name>-<key>`). Raw secrets never touch disk or argv. Removing a global credential warns/blocks when workspaces are tracked unless `--force`.
   - `policy.yaml` changes push live via `openshell policy set` for the active cwd workspace; provider attachment changes require `dotdev rebuild`.

@@ -305,7 +305,8 @@ func LoadConfig() (*Config, error) {
 	return LoadConfigFrom(dir)
 }
 
-// LoadConfigFrom reads config.json from dir.
+// LoadConfigFrom reads config.json from dir, merging any missing defaultAllowHosts
+// so existing installations stay aligned with built-in base image tools.
 // If missing, it returns DefaultConfig().
 func LoadConfigFrom(dir string) (*Config, error) {
 	p := filepath.Join(dir, "config.json")
@@ -321,6 +322,7 @@ func LoadConfigFrom(dir string) (*Config, error) {
 	if err := json.Unmarshal(data, cfg); err != nil {
 		return nil, fmt.Errorf("parse openshell config %s: %w", p, err)
 	}
+	cfg.AllowHosts = mergeDefaultAllowHosts(cfg.AllowHosts)
 	if cfg.SandboxName == "" {
 		cfg.SandboxName = DefaultSandboxName
 	}
@@ -343,6 +345,36 @@ func LoadConfigFrom(dir string) (*Config, error) {
 		cfg.Creds = map[string]CredMeta{}
 	}
 	return cfg, nil
+}
+
+// mergeDefaultAllowHosts returns a deduplicated, lowercase slice containing
+// all defaultAllowHosts followed by any additional hosts present in existing.
+func mergeDefaultAllowHosts(existing []string) []string {
+	seen := make(map[string]struct{}, len(defaultAllowHosts)+len(existing))
+	merged := make([]string, 0, len(defaultAllowHosts)+len(existing))
+	for _, h := range defaultAllowHosts {
+		norm := strings.ToLower(strings.TrimSpace(h))
+		if norm == "" {
+			continue
+		}
+		if _, ok := seen[norm]; ok {
+			continue
+		}
+		seen[norm] = struct{}{}
+		merged = append(merged, norm)
+	}
+	for _, h := range existing {
+		norm := strings.ToLower(strings.TrimSpace(h))
+		if norm == "" {
+			continue
+		}
+		if _, ok := seen[norm]; ok {
+			continue
+		}
+		seen[norm] = struct{}{}
+		merged = append(merged, norm)
+	}
+	return merged
 }
 
 // Save writes config.json atomically to the default OpenShell config directory.
