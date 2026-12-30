@@ -21,7 +21,7 @@ You are running inside an **OpenShell-managed Ubuntu `26.04` sandbox container**
 ## Security & Network Boundaries
 - **Filesystem (Landlock):**
   - Read-only: `/usr`, `/lib`, `/proc`, `/dev/urandom`, `/etc`, `/bin`, `/sbin`, `/var/log`.
-  - Read-write: `/workspace`, `/tmp`, `/dev/null`, `/home/agent`.
+  - Read-write: `/workspace`, `/tmp`, `/dev/null`, `/dev/ptmx`, `/dev/pts`, `/home/agent`.
 - **Network (default-deny L7 HTTPS proxy):**
   - Outbound traffic is allowed **only** on HTTPS port `443` to explicitly allowlisted domains and binaries (`curl`, `gh`, `git`, `opencode`, `agy`, plus any workspace additions in `.dotdev.yml`).
   - Raw TCP/UDP ports and unlisted domains are blocked by `openshell-supervisor`.

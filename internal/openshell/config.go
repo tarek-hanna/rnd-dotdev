@@ -539,6 +539,8 @@ func GeneratePolicyYAML(c *Config) string {
 				DefaultWorkspaceDir,
 				"/tmp",
 				"/dev/null",
+				"/dev/ptmx",
+				"/dev/pts",
 				homeDir,
 			},
 		},
