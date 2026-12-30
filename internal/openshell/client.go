@@ -601,6 +601,7 @@ mkdir -p \
   /workspace/config/opencode \
   /workspace/config/opencode-data \
   /workspace/config/gemini \
+  /workspace/config/antigravity \
   /workspace/config/copilot \
   /workspace/config/gh \
   /workspace/.config \
@@ -634,11 +635,13 @@ link_dir() {
 link_dir /workspace/config/opencode /workspace/.config/opencode
 link_dir /workspace/config/opencode-data /workspace/.local/share/opencode
 link_dir /workspace/config/gh /workspace/.config/gh
+link_dir /workspace/config/antigravity /workspace/.config/antigravity
 link_dir /workspace/config/gemini /workspace/.gemini
 link_dir /workspace/config/copilot /workspace/.copilot
 link_dir /workspace/config/opencode /home/agent/.config/opencode
 link_dir /workspace/config/opencode-data /home/agent/.local/share/opencode
 link_dir /workspace/config/gh /home/agent/.config/gh
+link_dir /workspace/config/antigravity /home/agent/.config/antigravity
 link_dir /workspace/config/gemini /home/agent/.gemini
 link_dir /workspace/config/copilot /home/agent/.copilot
 
