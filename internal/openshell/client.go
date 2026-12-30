@@ -658,6 +658,11 @@ if [ -f /etc/dotdev/AGENT_CONTEXT.md ]; then
   done
 fi
 
+if [ -f /workspace/config/gitconfig ]; then
+  ln -sfn /workspace/config/gitconfig /workspace/.gitconfig
+  ln -sfn /workspace/config/gitconfig /home/agent/.gitconfig
+fi
+
 if ! command -v opencode >/dev/null 2>&1; then
   # Rewrite percent-encoded %2f to / because OpenShell's L7 REST proxy drops TLS
   # connections containing %2f in npmjs URL paths (e.g., @opencode-ai%2fcli-*).
