@@ -318,6 +318,11 @@ func newStatusCmd() *cobra.Command {
 			} else {
 				fmt.Fprintf(out, "Creds:     (none)\n")
 			}
+			if ghCfg, _, ghErr := openshell.ResolveEffectiveGHConfig(ws.Name); ghErr == nil && ghCfg.HasSigningKey() {
+				fmt.Fprintf(out, "Signing:   %s <%s> (%s)\n", ghCfg.Username, ghCfg.Email, ghCfg.Alias)
+			} else {
+				fmt.Fprintf(out, "Signing:   (not configured)\n")
+			}
 			prefix := ws.Name + ":"
 			for key, r := range ws.GlobCfg.Remotes {
 				if strings.HasPrefix(key, prefix) {
