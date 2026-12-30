@@ -43,6 +43,12 @@
             },
             {
               "context": "Verify commit signatures"
+            },
+            {
+              "context": "Semgrep SAST"
+            },
+            {
+              "context": "Trivy FS & Secret Scan"
             }
           ]
         }

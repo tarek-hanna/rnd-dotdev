@@ -25,7 +25,7 @@ jobs:
           apk add --no-cache just || (apt-get update && apt-get install -y --no-install-recommends just)
 
       - name: Run Semgrep SAST Scan
-        run: just semgrep --sarif --output semgrep.sarif
+        run: just semgrep --error --sarif --output semgrep.sarif
 
       - name: Upload Semgrep SARIF to GitHub Security
         uses: github/codeql-action/upload-sarif@6c5e0c29fc5fd9142d11e4ec66d615dd8aeeb0fc # v3
@@ -59,7 +59,7 @@ jobs:
           rm -f "/tmp/${TARBALL}" "/tmp/${CHECKSUMS}"
 
       - name: Run Trivy Scan (Vulns, Misconfigs, Secrets)
-        run: just trivy --format sarif --output trivy.sarif
+        run: just trivy --exit-code 1 --format sarif --output trivy.sarif
 
       - name: Upload Trivy SARIF to GitHub Security
         uses: github/codeql-action/upload-sarif@6c5e0c29fc5fd9142d11e4ec66d615dd8aeeb0fc # v3
