@@ -39,6 +39,17 @@ lint:
     go vet ./...
     @if command -v golangci-lint >/dev/null 2>&1; then golangci-lint run; else echo "golangci-lint not installed; skipping"; fi
 
+# Run Semgrep SAST scan (optional args, e.g. --sarif --output semgrep.sarif)
+semgrep *ARGS:
+    semgrep scan --config auto {{ARGS}}
+
+# Run Trivy vulnerability, misconfiguration, and secret scan (optional args)
+trivy *ARGS:
+    trivy fs --scanners vuln,misconfig,secret --severity HIGH,CRITICAL {{ARGS}} .
+
+# Run all security scans (Semgrep + Trivy)
+security: semgrep trivy
+
 # Format Go source files
 fmt:
     gofmt -w .

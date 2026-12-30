@@ -20,12 +20,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Run Semgrep SAST Scan
+      - name: Install just
         run: |
-          semgrep scan \
-            --config auto \
-            --sarif \
-            --output semgrep.sarif
+          apk add --no-cache just || (apt-get update && apt-get install -y --no-install-recommends just)
+
+      - name: Run Semgrep SAST Scan
+        run: just semgrep --sarif --output semgrep.sarif
 
       - name: Upload Semgrep SARIF to GitHub Security
         uses: github/codeql-action/upload-sarif@v3
@@ -41,17 +41,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Install just
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends just
+
       - name: Install Trivy CLI
         run: |
           curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin
 
       - name: Run Trivy Scan (Vulns, Misconfigs, Secrets)
-        run: |
-          trivy fs \
-            --scanners vuln,misconfig,secret \
-            --severity HIGH,CRITICAL \
-            --format sarif \
-            --output trivy.sarif .
+        run: just trivy --format sarif --output trivy.sarif
 
       - name: Upload Trivy SARIF to GitHub Security
         uses: github/codeql-action/upload-sarif@v3
