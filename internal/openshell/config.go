@@ -35,6 +35,8 @@ var DefaultImageTag = "dotdev/openshell-agent:latest"
 var defaultAllowHosts = []string{
 	"github.com",
 	"api.github.com",
+	"raw.githubusercontent.com",
+	"release-assets.githubusercontent.com",
 	"api.githubcopilot.com",
 	"copilot-proxy.githubusercontent.com",
 	"openrouter.ai",
@@ -498,6 +500,7 @@ func GeneratePolicyYAML(c *Config) string {
 			{"path": "/usr/bin/gh"},
 			{"path": homeDir + "/.opencode/bin/opencode"},
 			{"path": homeDir + "/.local/bin/agy"},
+			{"path": homeDir + "/.local/bin/copilot"},
 		}
 		seenBins := make(map[string]struct{}, len(bins)+len(c.ExtraBinaries))
 		for _, b := range bins {

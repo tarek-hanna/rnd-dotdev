@@ -678,6 +678,9 @@ if ! command -v opencode >/dev/null 2>&1; then
 fi
 if ! command -v agy >/dev/null 2>&1; then
   curl -fsSL https://antigravity.google/cli/install.sh | bash
+fi
+if ! command -v copilot >/dev/null 2>&1; then
+  PREFIX=/home/agent/.local bash -euo pipefail -c 'curl -fsSL https://raw.githubusercontent.com/github/copilot-cli/refs/heads/main/install.sh | bash'
 fi`
 
 // ProvisionAgentCLIs installs supported agent CLIs inside the running sandbox

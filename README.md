@@ -46,7 +46,8 @@ Run agents and commands (pass `-n` / `--name <workspace>` to target from any dir
 ```bash
 dotdev agent opencode            # run OpenCode CLI
 dotdev agent --remote opencode   # OpenCode service + Tailscale HTTPS + pairing URL
-dotdev agent agy                 # run Antigravity CLI (agy)
+dotdev agent agy                # run Antigravity CLI (agy)
+dotdev agent copilot            # run GitHub Copilot CLI
 dotdev remote stop opencode      # tear down Tailscale serve + port forward
 dotdev exec ls -la               # run a command in /workspace
 dotdev shell                     # open an interactive shell in /workspace
