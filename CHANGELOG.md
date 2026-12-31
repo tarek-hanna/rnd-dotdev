@@ -15,6 +15,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Dynamic shell completion for `-w`/`--workspace` names across all commands via Cobra's `completion` command.
 - `dotdev editor vscode` and `dotdev editor zed` commands to open `/workspace/projects` (or `--path <dir>`) over OpenShell SSH with host-side server download and managed `~/.config/dotdev/openshell/ssh_config`.
 - `dotdev config show --ssh [-w <ws>]` to print the editor-agnostic OpenShell SSH config block.
+- Code coverage tracking with `go-test-coverage` (`.testcoverage.yml`) and `octocov` (`.octocov.yml`), `just cover`/`cover-html`/`cover-check` recipes, PR coverage diff comments in `check.yml`/`pr.yml`, and baseline tracking in `coverage.yml`.
 - Diátaxis documentation structure under `docs/`, plus `CONTRIBUTING.md`, `SECURITY.md`, and `CHANGELOG.md`.
 
 ### Changed

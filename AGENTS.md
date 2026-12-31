@@ -20,7 +20,9 @@ internal/
 .github/
   pull_request_template.md     PR checklist template
   rulesets.json                Branch protection rules for main
-  workflows/                   check.yml, docs.yml, pr.yml, release.yml, ruleset.yml, security.yml, sign.yml
+  workflows/                   check.yml, coverage.yml, docs.yml, pr.yml, release.yml, ruleset.yml, security.yml, sign.yml
+.octocov.yml                   octocov PR coverage diff and baseline tracking config
+.testcoverage.yml              go-test-coverage threshold config
 docs/                          Diátaxis documentation (tutorials, how-to, reference, explanation)
 CONTRIBUTING.md                Contributor setup and PR guide
 SECURITY.md                    Private vulnerability reporting policy
@@ -38,6 +40,9 @@ just fmt                    # gofmt -w .
 just lint                   # go vet ./... (+ golangci-lint if installed)
 just docs-lint              # markdownlint-cli2 (if installed)
 just test                   # go test ./...
+just cover                  # go test -race -coverprofile=coverage.out ./... && summary
+just cover-html             # generate coverage.html from coverage.out
+just cover-check            # enforce thresholds via go-test-coverage (.testcoverage.yml)
 just semgrep                # Semgrep SAST scan
 just trivy                  # Trivy vuln, misconfig, and secret scan
 just security               # run semgrep + trivy
@@ -70,7 +75,7 @@ just openshell-clean        # stop/uninstall OpenShell leftovers
 9. **`config set allow_hosts` replaces custom hosts:** passing a value replaces custom hosts (no `+host` append syntax), while `LoadConfigFrom` always merges built-in `defaultAllowHosts` on load so upgrades never break built-in agent CLIs (`opencode`, `agy`, `copilot`) or GitHub access.
 10. **Persistent OpenShell volumes:** `/workspace/projects` (`dotdev-<name>-projects`) and `/workspace/config` (`dotdev-<name>-config`) are labeled with `openshell.ai/sandbox-attachable=true`, `openshell.ai/sandbox-attachable-workspace=default`, `com.dotdev.managed=true`, and `com.dotdev.workspace=<name>`. Both mountpoints must be pre-created owned by `agent:agent` (`1000:1000`) in `docker/openshell-agent.Dockerfile`.
 11. **Signature verification on PRs only:** `.github/workflows/sign.yml` runs on `pull_request` (and `workflow_dispatch`), not `push` to `main`. Required check contexts in `.github/rulesets.json` are `"check / lint, test, and build"` and `"Verify commit signatures"`.
-12. **Do not commit:** `.dotdev.lock`, `.env`, or `./dotdev`.
+12. **Do not commit:** `.dotdev.lock`, `.env`, `./dotdev`, `coverage.out`, or `coverage.html`.
 
 ## 5. Checklist Before Finishing Any Change
 

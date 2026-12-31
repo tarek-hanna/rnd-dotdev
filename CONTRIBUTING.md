@@ -8,7 +8,7 @@ Thank you for contributing to `dotdev`. Read [AGENTS.md](./AGENTS.md) for archit
 - Go `1.26+`
 - [`just`](https://github.com/casey/just)
 - Docker Desktop for Mac (for sandbox and image testing)
-- Optional: `golangci-lint`, `semgrep`, `trivy`, and `markdownlint-cli2`
+- Optional: `golangci-lint`, `go-test-coverage`, `semgrep`, `trivy`, and `markdownlint-cli2`
 
 ## Local Setup
 
@@ -31,11 +31,13 @@ just install
 Run these checks before committing:
 
 ```bash
-just fmt       # format Go files
-just lint      # run go vet (and golangci-lint if installed)
-just build     # compile ./dotdev with version metadata
-just test      # run Go unit tests
-just security  # run Semgrep SAST and Trivy scans (when installed)
+just fmt          # format Go files
+just lint         # run go vet (and golangci-lint if installed)
+just build        # compile ./dotdev with version metadata
+just test         # run Go unit tests
+just cover        # run tests with race detector and coverage summary
+just cover-check  # check coverage thresholds via go-test-coverage
+just security     # run Semgrep SAST and Trivy scans (when installed)
 ```
 
 If you edit Markdown files, run `just docs-lint` when `markdownlint-cli2` is installed.

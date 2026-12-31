@@ -24,8 +24,35 @@ jobs:
       - name: Lint
         run: just lint
 
-      - name: Test
-        run: just test -v
+      - name: Test with coverage
+        run: go test -race -covermode=atomic -coverprofile=coverage.out -v ./...
+
+      - name: Check coverage thresholds
+        uses: vladopajic/go-test-coverage@ea9375dbb658d88563d407afcf2a02463c81edea # v2.23.1
+        with:
+          config: .testcoverage.yml
+
+      - name: Generate coverage HTML report
+        if: always()
+        run: |
+          if [ -f coverage.out ]; then
+            go tool cover -html=coverage.out -o coverage.html
+          fi
+
+      - name: Upload coverage report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-report
+          path: |
+            coverage.out
+            coverage.html
+
+      - name: Report coverage with octocov
+        if: github.event_name == 'pull_request'
+        uses: k1LoW/octocov-action@a167dc0dee441b7ffc45e1b862ab55ec0d87f278 # v1.5.2
+        with:
+          config: .octocov.yml
 
       - name: Build
         run: just build
