@@ -74,10 +74,10 @@ flowchart TB
   - `registry.npmjs.org` is included in the global baseline even when `allow_registries: false` because `opencode.ai/v2/install` fetches from it.
   - `creds set` defaults to `--global` (`github`, `openrouter`) and supports `--workspace <name>` (`dotdev-ws-<name>-<key>`). Raw secrets never touch disk or argv. Removing a global credential warns/blocks when workspaces are tracked unless `--force`.
   - `policy.yaml` changes push live via `openshell policy set` for the active cwd workspace; provider attachment changes require `dotdev rebuild`.
-- **Host editor integration (`dotdev editor vscode`):**
+- **Host editor integration (`dotdev editor vscode|zed`):**
   - Uses OpenShell's `openshell sandbox ssh-config <sandbox>` (`openshell ssh-proxy`) with zero exposed ports and zero changes to default `allow_hosts` / `binaries`.
   - Managed workspace SSH blocks live in `~/.config/dotdev/openshell/ssh_config` (`0600`) and are loaded via a single prepended `Include` line in `~/.ssh/config`. Blocks are removed on `dotdev delete`.
-  - The remote VS Code server is intentionally lazy/ephemeral (not symlinked into `/workspace/config`) and relies on host-side server download (`remote.SSH.localServerDownload: "always"`).
+  - Remote editor servers (`vscode-server`, `zed-remote-server`) are intentionally lazy/ephemeral (not symlinked into `/workspace/config`) and rely on host-side download/upload (`remote.SSH.localServerDownload: "always"` for VS Code; `upload_binary_over_ssh: true` for Zed).
   - `dotdev config show --ssh [-n <ws>]` prints the editor-agnostic SSH config entry without mutating `~/.ssh/config`.
 - **Primary gateway mode:** Homebrew `sh.brew.openshell` with mTLS (`https://127.0.0.1:17670`). Legacy plaintext `--disable-tls` and dead Compose fallbacks are removed. `dotdev doctor` checks Docker Desktop, `openshell`, `openshell-driver-docker`, mTLS gateway reachability (which fails if host networking is disabled), and `allow_driver_config = true`.
 - **Networking & remote access:** outbound is HTTPS `443` (`protocol: rest`, `enforcement: enforce`) to allowlisted hosts from allowlisted `binaries`. Previews use loopback forwarding; `agent --remote opencode` uses host-only `tailscale serve`.
