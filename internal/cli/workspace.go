@@ -125,7 +125,11 @@ func newStartCmd() *cobra.Command {
 			if err := ws.Client.GatewayUp(ctx); err != nil {
 				return err
 			}
-			if _, err := openshell.WriteWorkspacePolicy(ws.WSCfg); err != nil {
+			policyPath, err := openshell.WriteWorkspacePolicy(ws.WSCfg)
+			if err != nil {
+				return err
+			}
+			if err := ws.Client.LintPolicy(ctx, policyPath); err != nil {
 				return err
 			}
 			st, err := ws.Client.InspectSandbox(ctx, ws.WSCfg.SandboxName)
@@ -253,7 +257,11 @@ func newRebuildCmd() *cobra.Command {
 			if err := ensureWorkspaceImage(ctx, ws, cmd.ErrOrStderr()); err != nil {
 				return err
 			}
-			if _, err := openshell.WriteWorkspacePolicy(ws.WSCfg); err != nil {
+			policyPath, err := openshell.WriteWorkspacePolicy(ws.WSCfg)
+			if err != nil {
+				return err
+			}
+			if err := ws.Client.LintPolicy(ctx, policyPath); err != nil {
 				return err
 			}
 			st, err := ws.Client.InspectSandbox(ctx, ws.WSCfg.SandboxName)
