@@ -8,7 +8,7 @@ Most workspace commands accept `-w` / `--workspace <workspace>` to target a work
 |---|---|---|
 | `dotdev init` | Scaffold `.dotdev.yml`, `.dotdev.lock`, and update `.gitignore` | |
 | `dotdev start` | Create and start the workspace sandbox and persistent volumes | `-w, --workspace <ws>` |
-| `dotdev stop` | Stop the sandbox (preserves state and volumes) | `-w, --workspace <ws>` |
+| `dotdev stop` | Stop the sandbox (preserves state and volumes) | `-w, --workspace <ws>`, `--all` |
 | `dotdev restart` | Restart the sandbox (does not reload `.dotdev.yml`) | `-w, --workspace <ws>` |
 | `dotdev rebuild` | Validate `.dotdev.yml`, then recreate the sandbox (volumes and creds preserved) | `-w, --workspace <ws>` |
 | `dotdev status` | Show gateway, sandbox, volume, and credential status | `-w, --workspace <ws>` |
@@ -64,6 +64,9 @@ Global by default under `~/.config/dotdev/openshell/gh/`. Pass `-w <ws>` to over
 | `dotdev config show` | Print global `config.json` (or workspace SSH block with `--ssh`) | `--ssh`, `-w, --workspace <ws>` |
 | `dotdev config get <key>` | Print a global configuration value | |
 | `dotdev config set <key> <value>` | Update a global value and regenerate `policy.yaml` (`allow_hosts` replaces custom hosts; built-in defaults are always merged on load) | |
+| `dotdev config add-host <host>` | Add a host to global `allow_hosts`, lint, and push live to running workspaces | |
+| `dotdev config remove-host <host>` | Remove a custom host from global `allow_hosts`, lint, and push live to running workspaces | |
+| `dotdev completion <bash\|zsh\|fish\|powershell>` | Generate shell completion scripts (includes `-w`/`--workspace` name completion) | |
 | `dotdev doctor` | Verify host prerequisites (Docker Desktop, OpenShell, mTLS gateway, `allow_driver_config`) | |
 | `dotdev update` | Download, verify SHA-256, and replace the binary | `--check` |
 | `dotdev version` | Print CLI version and commit metadata | |

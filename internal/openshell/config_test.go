@@ -407,3 +407,46 @@ func TestStarterTemplateMatchesDefaultBinaries(t *testing.T) {
 		}
 	}
 }
+
+func TestAddRemoveAllowHost(t *testing.T) {
+	cfg := DefaultConfig()
+
+	added, host, err := cfg.AddAllowHost("API.Example.COM")
+	if err != nil {
+		t.Fatalf("AddAllowHost failed: %v", err)
+	}
+	if !added || host != "api.example.com" {
+		t.Fatalf("AddAllowHost = (%v, %q), want (true, api.example.com)", added, host)
+	}
+
+	// Duplicate add is a no-op.
+	added, _, err = cfg.AddAllowHost("api.example.com")
+	if err != nil || added {
+		t.Fatalf("duplicate AddAllowHost = (%v, %v), want (false, nil)", added, err)
+	}
+
+	// Removing a built-in default host fails with an explicit error.
+	if _, _, err := cfg.RemoveAllowHost("github.com"); err == nil {
+		t.Fatal("expected error when removing built-in default host github.com")
+	}
+
+	// Removing a custom host succeeds.
+	removed, host, err := cfg.RemoveAllowHost("API.Example.COM")
+	if err != nil {
+		t.Fatalf("RemoveAllowHost failed: %v", err)
+	}
+	if !removed || host != "api.example.com" {
+		t.Fatalf("RemoveAllowHost = (%v, %q), want (true, api.example.com)", removed, host)
+	}
+
+	// Removing an absent custom host is a no-op.
+	removed, _, err = cfg.RemoveAllowHost("api.example.com")
+	if err != nil || removed {
+		t.Fatalf("absent RemoveAllowHost = (%v, %v), want (false, nil)", removed, err)
+	}
+
+	// Invalid host fails.
+	if _, _, err := cfg.AddAllowHost("https://example.com/path"); err == nil {
+		t.Fatal("expected error for invalid host URL")
+	}
+}

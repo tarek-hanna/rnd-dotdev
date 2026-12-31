@@ -8,6 +8,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- `dotdev config add-host <host>` and `dotdev config remove-host <host>` to manage global `allow_hosts` incrementally (with live policy lint and push across running workspaces).
+- `dotdev stop --all` to stop all running tracked workspaces.
+- Dynamic shell completion for `-w`/`--workspace` names across all commands via Cobra's `completion` command.
 - `dotdev editor vscode` and `dotdev editor zed` commands to open `/workspace/projects` (or `--path <dir>`) over OpenShell SSH with host-side server download and managed `~/.config/dotdev/openshell/ssh_config`.
 - `dotdev config show --ssh [-w <ws>]` to print the editor-agnostic OpenShell SSH config block.
 - Diátaxis documentation structure under `docs/`, plus `CONTRIBUTING.md`, `SECURITY.md`, and `CHANGELOG.md`.

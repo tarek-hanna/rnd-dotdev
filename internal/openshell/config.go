@@ -377,6 +377,55 @@ func mergeDefaultAllowHosts(existing []string) []string {
 	return merged
 }
 
+func isDefaultAllowHost(host string) bool {
+	norm := strings.ToLower(strings.TrimSpace(host))
+	for _, h := range defaultAllowHosts {
+		if strings.ToLower(strings.TrimSpace(h)) == norm {
+			return true
+		}
+	}
+	return false
+}
+
+// AddAllowHost normalizes and adds raw to c.AllowHosts if not already present.
+// It returns added=false when the host was already allowlisted.
+func (c *Config) AddAllowHost(raw string) (added bool, host string, err error) {
+	norm, err := NormalizeHost(raw)
+	if err != nil {
+		return false, "", err
+	}
+	for _, h := range c.AllowHosts {
+		if strings.EqualFold(strings.TrimSpace(h), norm) {
+			return false, norm, nil
+		}
+	}
+	c.AllowHosts = append(c.AllowHosts, norm)
+	return true, norm, nil
+}
+
+// RemoveAllowHost normalizes and removes a custom host from c.AllowHosts.
+// Built-in defaultAllowHosts cannot be removed because LoadConfigFrom retains
+// them for base image tools and agent CLIs.
+func (c *Config) RemoveAllowHost(raw string) (removed bool, host string, err error) {
+	norm, err := NormalizeHost(raw)
+	if err != nil {
+		return false, "", err
+	}
+	if isDefaultAllowHost(norm) {
+		return false, norm, fmt.Errorf("%q is a built-in default host required by base image tools and cannot be removed", norm)
+	}
+	filtered := make([]string, 0, len(c.AllowHosts))
+	for _, h := range c.AllowHosts {
+		if strings.EqualFold(strings.TrimSpace(h), norm) {
+			removed = true
+			continue
+		}
+		filtered = append(filtered, h)
+	}
+	c.AllowHosts = filtered
+	return removed, norm, nil
+}
+
 // Save writes config.json atomically to the default OpenShell config directory.
 func (c *Config) Save() error {
 	dir, err := ConfigDir()
