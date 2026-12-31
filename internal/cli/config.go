@@ -24,11 +24,30 @@ func newConfigCmd() *cobra.Command {
 }
 
 func newConfigShowCmd() *cobra.Command {
-	return &cobra.Command{
+	var (
+		sshFlag  bool
+		nameFlag string
+	)
+	cmd := &cobra.Command{
 		Use:   "show",
-		Short: "Print global configuration JSON",
+		Short: "Print global configuration JSON (or workspace SSH config with --ssh)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if sshFlag {
+				ws, err := resolveWorkspace(nameFlag)
+				if err != nil {
+					return err
+				}
+				if _, err := ensureOpenshellBinary(cmd.ErrOrStderr()); err != nil {
+					return err
+				}
+				block, err := ws.Client.SSHConfig(cmd.Context())
+				if err != nil {
+					return err
+				}
+				fmt.Fprint(cmd.OutOrStdout(), block)
+				return nil
+			}
 			cfg, err := openshell.LoadConfig()
 			if err != nil {
 				return err
@@ -41,6 +60,9 @@ func newConfigShowCmd() *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&sshFlag, "ssh", false, "Print OpenShell SSH config entry for the workspace")
+	cmd.Flags().StringVarP(&nameFlag, "name", "n", "", "Workspace name (with --ssh)")
+	return cmd
 }
 
 func newConfigGetCmd() *cobra.Command {

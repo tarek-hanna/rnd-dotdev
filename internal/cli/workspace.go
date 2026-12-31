@@ -407,6 +407,9 @@ func newDeleteCmd() *cobra.Command {
 				stopWorkspaceRemotes(ctx, ws.GlobCfg, ws.Name, cmd.OutOrStdout())
 				_ = ws.GlobCfg.Save()
 			}
+			if managedSSH, err := openshell.ManagedSSHConfigPath(); err == nil {
+				_ = openshell.RemoveSSHConfigBlock(managedSSH, ws.Name)
+			}
 			if reg, err := state.Load(); err == nil {
 				reg.Remove(ws.Name)
 				_ = reg.Save()
