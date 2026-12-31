@@ -132,3 +132,90 @@ func TestEnsureSSHInclude(t *testing.T) {
 		t.Fatalf("expected existing Host block preserved, got:\n%s", got)
 	}
 }
+
+func TestEnsureSSHIncludeSpacesSymlinkAndScopedHost(t *testing.T) {
+	dir := t.TempDir()
+
+	// 1. Paths with spaces are quoted and recognized idempotently.
+	spacedDir := filepath.Join(dir, "My Home", ".config", "dotdev", "openshell")
+	spacedManaged := filepath.Join(spacedDir, "ssh_config")
+	userCfg := filepath.Join(dir, ".ssh", "config")
+
+	changed, err := EnsureSSHInclude(userCfg, spacedManaged)
+	if err != nil {
+		t.Fatalf("EnsureSSHInclude (spaces): %v", err)
+	}
+	if !changed {
+		t.Fatal("expected changed=true for spaced path")
+	}
+	data, err := os.ReadFile(userCfg)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	wantLine := `Include "` + spacedManaged + `"`
+	if !strings.HasPrefix(string(data), wantLine+"\n") {
+		t.Fatalf("expected quoted Include %q, got:\n%s", wantLine, string(data))
+	}
+	changed, err = EnsureSSHInclude(userCfg, spacedManaged)
+	if err != nil {
+		t.Fatalf("EnsureSSHInclude (spaces idempotent): %v", err)
+	}
+	if changed {
+		t.Fatal("expected changed=false on second call with spaced path")
+	}
+
+	// 2. Include scoped inside a Host block does NOT count as global.
+	scopedCfg := filepath.Join(dir, ".ssh", "scoped_config")
+	scopedContent := "Host example\n    Include " + spacedManaged + "\n"
+	if err := os.WriteFile(scopedCfg, []byte(scopedContent), 0o600); err != nil {
+		t.Fatalf("WriteFile scoped: %v", err)
+	}
+	changed, err = EnsureSSHInclude(scopedCfg, spacedManaged)
+	if err != nil {
+		t.Fatalf("EnsureSSHInclude (scoped): %v", err)
+	}
+	if !changed {
+		t.Fatal("expected changed=true when existing Include is inside a Host block")
+	}
+	data, err = os.ReadFile(scopedCfg)
+	if err != nil {
+		t.Fatalf("ReadFile scoped: %v", err)
+	}
+	if !strings.HasPrefix(string(data), wantLine+"\n") {
+		t.Fatalf("expected global Include prepended, got:\n%s", string(data))
+	}
+
+	// 3. Symlinked ~/.ssh/config preserves the symlink and updates the target.
+	realTarget := filepath.Join(dir, "dotfiles", "ssh_config")
+	if err := os.MkdirAll(filepath.Dir(realTarget), 0o700); err != nil {
+		t.Fatalf("MkdirAll dotfiles: %v", err)
+	}
+	if err := os.WriteFile(realTarget, []byte("Host foo\n    HostName foo.example\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile dotfiles target: %v", err)
+	}
+	symlinkCfg := filepath.Join(dir, ".ssh", "symlink_config")
+	if err := os.Symlink(realTarget, symlinkCfg); err != nil {
+		t.Fatalf("Symlink: %v", err)
+	}
+	changed, err = EnsureSSHInclude(symlinkCfg, spacedManaged)
+	if err != nil {
+		t.Fatalf("EnsureSSHInclude (symlink): %v", err)
+	}
+	if !changed {
+		t.Fatal("expected changed=true for symlinked config")
+	}
+	linfo, err := os.Lstat(symlinkCfg)
+	if err != nil {
+		t.Fatalf("Lstat symlink: %v", err)
+	}
+	if linfo.Mode()&os.ModeSymlink == 0 {
+		t.Fatal("expected ~/.ssh/config symlink to be preserved")
+	}
+	targetData, err := os.ReadFile(realTarget)
+	if err != nil {
+		t.Fatalf("ReadFile target: %v", err)
+	}
+	if !strings.HasPrefix(string(targetData), wantLine+"\n") {
+		t.Fatalf("expected symlink target updated, got:\n%s", string(targetData))
+	}
+}
