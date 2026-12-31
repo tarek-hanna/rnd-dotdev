@@ -8,7 +8,7 @@ dotdev gh config set email "you@example.com"
 dotdev gh sign create
 ```
 
-`dotdev gh` defaults to global scope (`~/.config/dotdev/openshell/gh/`, `0700` dir, `0600` key) so every workspace uses the same signing identity. Pass `-n <workspace>` to override a single workspace.
+`dotdev gh` defaults to global scope (`~/.config/dotdev/openshell/gh/`, `0700` dir, `0600` key) so every workspace uses the same signing identity. Pass `-w <workspace>` to override a single workspace.
 
 ## Option 1: Generate a Dedicated Signing Key
 
@@ -53,8 +53,8 @@ dotdev gh config get email
 dotdev gh sign remove
 ```
 
-To target a single workspace instead of global defaults, append `-n <workspace>`.
+To target a single workspace instead of global defaults, append `-w <workspace>`.
 
 ## Apply to Existing Workspaces
 
-`dotdev` syncs the key and `/workspace/config/gitconfig` (`gpg.format = ssh`, `commit.gpgsign = true`) into sandboxes over stdin and symlinks `~/.gitconfig` during provisioning. Run `dotdev rebuild -n <workspace>` after changing signing configuration.
+`dotdev` syncs the key and `/workspace/config/gitconfig` (`gpg.format = ssh`, `commit.gpgsign = true`) into sandboxes over stdin and symlinks `~/.gitconfig` during provisioning. Run `dotdev rebuild -w <workspace>` after changing signing configuration.

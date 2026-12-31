@@ -11,7 +11,7 @@ You are running inside an **OpenShell-managed Ubuntu `26.04` sandbox container**
 - **Working directory:** `/workspace` (OpenShell also sets `HOME=/workspace` at runtime).
 - **Persistent volumes:**
   - `/workspace/projects` — cloned repositories and git worktrees (persists across `dotdev rebuild`).
-  - `/workspace/config` — agent sessions and CLI config (`opencode`, `opencode-data`, `gemini`, `copilot`, `gh`).
+  - `/workspace/config` — agent sessions and CLI config (`opencode`, `opencode-data`, `gemini`, `antigravity`, `copilot`, `gh`).
 - **Host isolation:** You do **not** have access to the host macOS filesystem, host Docker socket, or host Tailscale network.
 
 ## Preinstalled Tools

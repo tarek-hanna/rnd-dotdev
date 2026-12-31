@@ -45,7 +45,7 @@ dotdev agent opencode   # or: agy, copilot
 
 ## Common Commands
 
-Pass `-n` / `--name <workspace>` to target a workspace from any directory. See the full [CLI reference](./docs/reference/cli.md) for all flags.
+Pass `-w` / `--workspace <workspace>` to target a workspace from any directory. See the full [CLI reference](./docs/reference/cli.md) for all flags.
 
 | Command | Purpose |
 |---|---|

@@ -8,6 +8,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"dotdev/internal/openshell"
+	"dotdev/internal/state"
 )
 
 func newConfigCmd() *cobra.Command {
@@ -61,7 +62,7 @@ func newConfigShowCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&sshFlag, "ssh", false, "Print OpenShell SSH config entry for the workspace")
-	cmd.Flags().StringVarP(&nameFlag, "name", "n", "", "Workspace name (with --ssh)")
+	cmd.Flags().StringVarP(&nameFlag, "workspace", "w", "", "Workspace name (with --ssh)")
 	return cmd
 }
 
@@ -104,14 +105,31 @@ func newConfigSetCmd() *cobra.Command {
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Updated %s = %s (policy.yaml regenerated)\n", key, val)
 			if key == "allow_hosts" || key == "allow_registries" {
-				if ws, wsErr := resolveWorkspace(""); wsErr == nil {
-					if st, inspectErr := ws.Client.InspectSandbox(cmd.Context(), ws.WSCfg.SandboxName); inspectErr == nil && st.Exists {
-						if _, writeErr := openshell.WriteWorkspacePolicy(ws.WSCfg); writeErr == nil {
-							if err := ws.Client.ApplyPolicy(cmd.Context()); err != nil {
-								return fmt.Errorf("apply live policy to %q: %w", ws.Name, err)
-							}
-							fmt.Fprintf(cmd.OutOrStdout(), "Applied updated network policy live to workspace %q.\n", ws.Name)
+				if reg, regErr := state.Load(); regErr == nil {
+					for _, e := range reg.List() {
+						ws, wsErr := resolveWorkspace(e.Name)
+						if wsErr != nil {
+							fmt.Fprintf(cmd.OutOrStdout(), "Skipped workspace %q: %v\n", e.Name, wsErr)
+							continue
 						}
+						if _, writeErr := openshell.WriteWorkspacePolicy(ws.WSCfg); writeErr != nil {
+							fmt.Fprintf(cmd.OutOrStdout(), "Skipped workspace %q: %v\n", ws.Name, writeErr)
+							continue
+						}
+						st, inspectErr := ws.Client.InspectSandbox(cmd.Context(), ws.WSCfg.SandboxName)
+						if inspectErr != nil {
+							fmt.Fprintf(cmd.OutOrStdout(), "Skipped live policy update for workspace %q: %v\n", ws.Name, inspectErr)
+							continue
+						}
+						if !st.Exists || !isSandboxRunning(st.Status) {
+							fmt.Fprintf(cmd.OutOrStdout(), "Skipped live policy update for workspace %q (sandbox status: %s).\n", ws.Name, st.Status)
+							continue
+						}
+						if err := ws.Client.ApplyPolicy(cmd.Context()); err != nil {
+							fmt.Fprintf(cmd.OutOrStdout(), "Skipped live policy update for workspace %q: %v\n", ws.Name, err)
+							continue
+						}
+						fmt.Fprintf(cmd.OutOrStdout(), "Applied updated network policy live to workspace %q.\n", ws.Name)
 					}
 				}
 			}

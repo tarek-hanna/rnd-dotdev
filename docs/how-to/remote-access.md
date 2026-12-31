@@ -3,13 +3,13 @@
 Expose a workspace's OpenCode server over a private Tailscale HTTPS endpoint and print a pairing URL.
 
 ```bash
-dotdev agent --remote opencode -n <workspace>
+dotdev agent --remote opencode -w <workspace>
 ```
 
 Stop the remote session and remove the Tailscale serve rule when finished:
 
 ```bash
-dotdev remote stop opencode -n <workspace>
+dotdev remote stop opencode -w <workspace>
 ```
 
 ## Prerequisites
@@ -23,4 +23,4 @@ dotdev remote stop opencode -n <workspace>
 
 ## Clean Up on Workspace Delete
 
-Running `dotdev delete -n <workspace>` automatically tears down that workspace's remote Tailscale serve rules and port forward entries.
+Running `dotdev delete -w <workspace>` automatically tears down that workspace's remote Tailscale serve rules and port forward entries.

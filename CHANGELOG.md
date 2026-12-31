@@ -9,11 +9,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Added
 
 - `dotdev editor vscode` and `dotdev editor zed` commands to open `/workspace/projects` (or `--path <dir>`) over OpenShell SSH with host-side server download and managed `~/.config/dotdev/openshell/ssh_config`.
-- `dotdev config show --ssh [-n <ws>]` to print the editor-agnostic OpenShell SSH config block.
+- `dotdev config show --ssh [-w <ws>]` to print the editor-agnostic OpenShell SSH config block.
 - Diátaxis documentation structure under `docs/`, plus `CONTRIBUTING.md`, `SECURITY.md`, and `CHANGELOG.md`.
 
 ### Changed
 
+- Standardized workspace selector flags to `-w` / `--workspace` across CLI commands and documentation.
+- Added SHA-256 verification when downloading `openshell-driver-docker`.
+- Added `-w` / `--workspace` filtering to `dotdev creds list`.
+- Pushed updated `policy.yaml` live to all running workspaces instead of only the current directory's workspace.
+- Generated local SSH `allowed_signers` for commit signature verification.
+- Aligned docs, starter `.dotdev.yml`, `docker/openshell-agent.Dockerfile`, and `docker/AGENT_CONTEXT.md` (`copilot`, `antigravity`, `mergeDefaultAllowHosts`, `registry.npmjs.org`, `gateway.toml` paths, and legacy config keys).
 - Moved architecture documentation from `DESIGN.md` to `docs/explanation/architecture.md`.
 
 ## [0.2.2] - 2026-12-30

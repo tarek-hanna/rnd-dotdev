@@ -104,7 +104,7 @@ func TestCheckNameUniqueAndUpsert(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected uniqueness error for different path")
 	}
-	if !strings.Contains(err.Error(), "/work/api") || !strings.Contains(err.Error(), "--name") || !strings.Contains(err.Error(), "dotdev delete --name api") {
+	if !strings.Contains(err.Error(), "/work/api") || !strings.Contains(err.Error(), "--workspace") || !strings.Contains(err.Error(), "dotdev delete --workspace api") {
 		t.Errorf("error message missing expected guidance: %v", err)
 	}
 }

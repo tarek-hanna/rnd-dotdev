@@ -19,6 +19,8 @@ const (
 	DefaultSigningAlias = "signing_ed25519"
 	// SandboxSSHDir is the persistent directory inside the sandbox storing the signing key.
 	SandboxSSHDir = "/workspace/config/ssh"
+	// SandboxAllowedSignersPath is the persistent allowed_signers file inside the sandbox.
+	SandboxAllowedSignersPath = SandboxSSHDir + "/allowed_signers"
 	// SandboxGitconfigPath is the persistent gitconfig file inside the sandbox.
 	SandboxGitconfigPath = "/workspace/config/gitconfig"
 )
@@ -330,6 +332,8 @@ func GenerateGitconfig(username, email, alias string) string {
 	fmt.Fprintf(&b, "\tsigningkey = %s/%s\n", SandboxSSHDir, alias)
 	b.WriteString("[gpg]\n")
 	b.WriteString("\tformat = ssh\n")
+	b.WriteString("[gpg \"ssh\"]\n")
+	fmt.Fprintf(&b, "\tallowedSignersFile = %s\n", SandboxAllowedSignersPath)
 	b.WriteString("[commit]\n")
 	b.WriteString("\tgpgsign = true\n")
 	return b.String()
@@ -386,6 +390,16 @@ func (c *Client) SyncGHSigning(ctx context.Context) error {
 	}
 	if err := writeRemote(remoteKey+".pub", []byte(ghCfg.PubKey+"\n"), "0644"); err != nil {
 		return err
+	}
+	pubKey := strings.TrimSpace(ghCfg.PubKey)
+	if pubData, pubErr := os.ReadFile(keyPath + ".pub"); pubErr == nil && len(bytes.TrimSpace(pubData)) > 0 {
+		pubKey = strings.TrimSpace(string(pubData))
+	}
+	if pubKey != "" {
+		allowedSigners := fmt.Sprintf("%s %s\n", strings.TrimSpace(ghCfg.Email), pubKey)
+		if err := writeRemote(SandboxAllowedSignersPath, []byte(allowedSigners), "0644"); err != nil {
+			return err
+		}
 	}
 	gitconfig := GenerateGitconfig(ghCfg.Username, ghCfg.Email, ghCfg.Alias)
 	if err := writeRemote(SandboxGitconfigPath, []byte(gitconfig), "0644"); err != nil {

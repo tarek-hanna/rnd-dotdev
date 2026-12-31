@@ -132,7 +132,7 @@ func loadOpenshellConfig() (*openshell.Config, error) {
 	return openshell.LoadConfig()
 }
 
-// resolveWorkspace locates the target workspace using --name / -n, .dotdev.lock,
+// resolveWorkspace locates the target workspace using --workspace / -w, .dotdev.lock,
 // state.json path matching, or .dotdev.yml in cwd.
 func resolveWorkspace(nameFlag string) (*resolvedWorkspace, error) {
 	globCfg, err := openshell.LoadConfig()
@@ -168,7 +168,7 @@ func resolveWorkspace(nameFlag string) (*resolvedWorkspace, error) {
 			if projCfg.Name != "" {
 				name = config.SanitizeName(projCfg.Name)
 			} else {
-				return nil, fmt.Errorf("no workspace found for %s and no --name/-n provided.\nRun `dotdev init` here, or pass --name <workspace>", cwd)
+				return nil, fmt.Errorf("no workspace found for %s and no --workspace/-w provided.\nRun `dotdev init` here, or pass --workspace <workspace>", cwd)
 			}
 		}
 		if err := reg.CheckNameUnique(name, rootDir); err != nil {
@@ -305,7 +305,7 @@ func ensureSandboxRunning(ctx context.Context, oscli *openshell.Client, name str
 	if !st.Exists || st.Status == "missing" {
 		return fmt.Errorf("sandbox %q does not exist.\nRun `dotdev start` first", name)
 	}
-	if st.Status != "running" {
+	if !isSandboxRunning(st.Status) {
 		if err := oscli.StartSandbox(ctx); err != nil {
 			return fmt.Errorf("start sandbox %q: %w", name, err)
 		}

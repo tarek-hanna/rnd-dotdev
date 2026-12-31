@@ -157,7 +157,7 @@ func (r *Registry) CheckNameUnique(name, absPath string) error {
 		return nil
 	}
 	return fmt.Errorf(
-		"container name %q is already registered to %s; pass --name <other> or run `dotdev delete --name %s`",
+		"container name %q is already registered to %s; pass --workspace <other> or run `dotdev delete --workspace %s`",
 		name, existing.Path, name,
 	)
 }

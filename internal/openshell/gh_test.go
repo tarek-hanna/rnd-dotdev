@@ -43,6 +43,8 @@ func TestGenerateGitconfig(t *testing.T) {
 		"email = bot@example.com",
 		"signingkey = /workspace/config/ssh/signing_ed25519",
 		"format = ssh",
+		`[gpg "ssh"]`,
+		"allowedSignersFile = /workspace/config/ssh/allowed_signers",
 		"gpgsign = true",
 	} {
 		if !strings.Contains(got, want) {
