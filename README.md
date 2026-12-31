@@ -50,6 +50,7 @@ dotdev agent copilot             # run GitHub Copilot CLI
 dotdev agent --remote opencode   # OpenCode service + Tailscale HTTPS + pairing URL
 dotdev remote stop opencode      # tear down Tailscale serve + port forward
 dotdev editor vscode             # open /workspace/projects in VS Code over SSH
+dotdev editor zed                # open /workspace/projects in Zed over SSH
 dotdev exec ls -la               # run a command in /workspace
 dotdev shell                     # open an interactive shell in /workspace
 ```
@@ -77,6 +78,7 @@ dotdev delete                    # remove sandbox (keeps volumes unless --volume
 | `dotdev config show \| get \| set` | View or update global OpenShell configuration |
 | `dotdev config show --ssh [-n <ws>]` | Print the OpenShell SSH config block for a workspace |
 | `dotdev editor vscode [-n <ws>] [--path <dir>]` | Connect VS Code Remote-SSH (defaults to `/workspace/projects`) |
+| `dotdev editor zed [-n <ws>] [--path <dir>]` | Connect Zed Remote Development over SSH (defaults to `/workspace/projects`) |
 | `dotdev doctor` | Verify host prerequisites |
 | `dotdev version` | Print CLI version and commit |
 

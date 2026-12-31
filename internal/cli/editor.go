@@ -1,7 +1,9 @@
 package cli
 
 import (
+	"context"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"os/exec"
@@ -12,15 +14,111 @@ import (
 	"dotdev/internal/openshell"
 )
 
-const macOSVSCodeBin = "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code"
+const (
+	macOSVSCodeBin = "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code"
+	macOSZedBin    = "/Applications/Zed.app/Contents/MacOS/cli"
+)
 
 func newEditorCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "editor",
 		Short: "Open a host editor connected to a workspace sandbox over SSH",
 	}
-	cmd.AddCommand(newEditorVSCodeCmd())
+	cmd.AddCommand(
+		newEditorVSCodeCmd(),
+		newEditorZedCmd(),
+	)
 	return cmd
+}
+
+type preparedEditor struct {
+	ws         *resolvedWorkspace
+	hostAlias  string
+	remotePath string
+}
+
+func prepareEditorSSH(ctx context.Context, nameFlag, pathFlag string, stderr io.Writer) (*preparedEditor, error) {
+	remotePath := strings.TrimSpace(pathFlag)
+	if remotePath == "" {
+		remotePath = openshell.DefaultProjectsDir
+	}
+	if !strings.HasPrefix(remotePath, "/") {
+		return nil, fmt.Errorf("remote path %q must be an absolute path (e.g. %s)", remotePath, openshell.DefaultProjectsDir)
+	}
+
+	ws, err := resolveWorkspace(nameFlag)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := ensureOpenshellBinary(stderr); err != nil {
+		return nil, err
+	}
+	if err := ws.Client.GatewayUp(ctx); err != nil {
+		return nil, err
+	}
+	st, err := ws.Client.InspectSandbox(ctx, ws.WSCfg.SandboxName)
+	if err != nil {
+		return nil, fmt.Errorf("inspect sandbox %q: %w", ws.WSCfg.SandboxName, err)
+	}
+	if !st.Exists {
+		return nil, fmt.Errorf("workspace %q sandbox %q does not exist; run `dotdev start` first", ws.Name, ws.WSCfg.SandboxName)
+	}
+	if !strings.EqualFold(st.Status, "running") && !strings.EqualFold(st.Status, "ready") {
+		if err := ws.Client.StartSandbox(ctx); err != nil {
+			return nil, err
+		}
+	}
+
+	sshBlock, err := ws.Client.SSHConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	hostAlias, err := openshell.ParseSSHHostAlias(sshBlock)
+	if err != nil {
+		return nil, err
+	}
+
+	managedPath, err := openshell.ManagedSSHConfigPath()
+	if err != nil {
+		return nil, err
+	}
+	if err := openshell.UpsertSSHConfigBlock(managedPath, ws.Name, sshBlock); err != nil {
+		return nil, err
+	}
+
+	userSSHPath, err := openshell.UserSSHConfigPath()
+	if err != nil {
+		return nil, err
+	}
+	includeAdded, err := openshell.EnsureSSHInclude(userSSHPath, managedPath)
+	if err != nil {
+		return nil, err
+	}
+	if includeAdded {
+		fmt.Fprintf(stderr, "Added `Include %s` to the top of %s.\n", managedPath, userSSHPath)
+	}
+
+	return &preparedEditor{
+		ws:         ws,
+		hostAlias:  hostAlias,
+		remotePath: remotePath,
+	}, nil
+}
+
+func buildVSCodeRemoteURI(hostAlias, remotePath string) string {
+	return (&url.URL{
+		Scheme: "vscode-remote",
+		Host:   "ssh-remote+" + hostAlias,
+		Path:   remotePath,
+	}).String()
+}
+
+func buildZedRemoteURI(hostAlias, remotePath string) string {
+	return (&url.URL{
+		Scheme: "ssh",
+		Host:   hostAlias,
+		Path:   remotePath,
+	}).String()
 }
 
 func newEditorVSCodeCmd() *cobra.Command {
@@ -34,78 +132,19 @@ func newEditorVSCodeCmd() *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
-			remotePath := strings.TrimSpace(pathFlag)
-			if remotePath == "" {
-				remotePath = openshell.DefaultProjectsDir
-			}
-			if !strings.HasPrefix(remotePath, "/") {
-				return fmt.Errorf("remote path %q must be an absolute path (e.g. %s)", remotePath, openshell.DefaultProjectsDir)
-			}
-
-			ws, err := resolveWorkspace(nameFlag)
-			if err != nil {
-				return err
-			}
-			if _, err := ensureOpenshellBinary(cmd.ErrOrStderr()); err != nil {
-				return err
-			}
-			if err := ws.Client.GatewayUp(ctx); err != nil {
-				return err
-			}
-			st, err := ws.Client.InspectSandbox(ctx, ws.WSCfg.SandboxName)
-			if err != nil {
-				return fmt.Errorf("inspect sandbox %q: %w", ws.WSCfg.SandboxName, err)
-			}
-			if !st.Exists {
-				return fmt.Errorf("workspace %q sandbox %q does not exist; run `dotdev start` first", ws.Name, ws.WSCfg.SandboxName)
-			}
-			if !strings.EqualFold(st.Status, "running") && !strings.EqualFold(st.Status, "ready") {
-				if err := ws.Client.StartSandbox(ctx); err != nil {
-					return err
-				}
-			}
-
-			sshBlock, err := ws.Client.SSHConfig(ctx)
-			if err != nil {
-				return err
-			}
-			hostAlias, err := openshell.ParseSSHHostAlias(sshBlock)
+			prep, err := prepareEditorSSH(ctx, nameFlag, pathFlag, cmd.ErrOrStderr())
 			if err != nil {
 				return err
 			}
 
-			managedPath, err := openshell.ManagedSSHConfigPath()
-			if err != nil {
-				return err
-			}
-			if err := openshell.UpsertSSHConfigBlock(managedPath, ws.Name, sshBlock); err != nil {
-				return err
-			}
-
-			userSSHPath, err := openshell.UserSSHConfigPath()
-			if err != nil {
-				return err
-			}
-			includeAdded, err := openshell.EnsureSSHInclude(userSSHPath, managedPath)
-			if err != nil {
-				return err
-			}
-			if includeAdded {
-				fmt.Fprintf(cmd.ErrOrStderr(), "Added `Include %s` to the top of %s.\n", managedPath, userSSHPath)
-			}
-
-			codeBin, err := findVSCodeBinary()
+			codeBin, err := findEditorBinary("code", macOSVSCodeBin, `VS Code CLI (`+"`code`"+`) not found in PATH; open VS Code and run Command Palette -> "Shell Command: Install 'code' command in PATH"`)
 			if err != nil {
 				return err
 			}
 
 			fmt.Fprintf(cmd.ErrOrStderr(), "Tip: set \"remote.SSH.localServerDownload\": \"always\" in VS Code settings.json so the remote server downloads on your host.\n")
 
-			uri := (&url.URL{
-				Scheme: "vscode-remote",
-				Host:   "ssh-remote+" + hostAlias,
-				Path:   remotePath,
-			}).String()
+			uri := buildVSCodeRemoteURI(prep.hostAlias, prep.remotePath)
 			// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
 			launch := exec.CommandContext(ctx, codeBin, "--folder-uri", uri)
 			launch.Stdout = cmd.OutOrStdout()
@@ -113,7 +152,7 @@ func newEditorVSCodeCmd() *cobra.Command {
 			if err := launch.Run(); err != nil {
 				return fmt.Errorf("launch VS Code (%s): %w", uri, err)
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Opened workspace %q (%s) in VS Code at %s.\n", ws.Name, hostAlias, remotePath)
+			fmt.Fprintf(cmd.OutOrStdout(), "Opened workspace %q (%s) in VS Code at %s.\n", prep.ws.Name, prep.hostAlias, prep.remotePath)
 			return nil
 		},
 	}
@@ -122,12 +161,54 @@ func newEditorVSCodeCmd() *cobra.Command {
 	return cmd
 }
 
-func findVSCodeBinary() (string, error) {
-	if p, err := exec.LookPath("code"); err == nil {
+func newEditorZedCmd() *cobra.Command {
+	var (
+		nameFlag string
+		pathFlag string
+	)
+	cmd := &cobra.Command{
+		Use:   "zed",
+		Short: "Connect Zed Remote Development (SSH) to a workspace sandbox",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx := cmd.Context()
+			prep, err := prepareEditorSSH(ctx, nameFlag, pathFlag, cmd.ErrOrStderr())
+			if err != nil {
+				return err
+			}
+
+			zedBin, err := findEditorBinary("zed", macOSZedBin, `Zed CLI (`+"`zed`"+`) not found in PATH; open Zed and run Command Palette -> "cli: install"`)
+			if err != nil {
+				return err
+			}
+
+			fmt.Fprintf(cmd.ErrOrStderr(), "Tip: in Zed settings.json, configure ssh_connections with \"upload_binary_over_ssh\": true for host-side server upload.\n")
+
+			uri := buildZedRemoteURI(prep.hostAlias, prep.remotePath)
+			// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
+			launch := exec.CommandContext(ctx, zedBin, uri)
+			launch.Stdout = cmd.OutOrStdout()
+			launch.Stderr = cmd.ErrOrStderr()
+			if err := launch.Run(); err != nil {
+				return fmt.Errorf("launch Zed (%s): %w", uri, err)
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Opened workspace %q (%s) in Zed at %s.\n", prep.ws.Name, prep.hostAlias, prep.remotePath)
+			return nil
+		},
+	}
+	cmd.Flags().StringVarP(&nameFlag, "name", "n", "", "Workspace name")
+	cmd.Flags().StringVar(&pathFlag, "path", openshell.DefaultProjectsDir, "Remote absolute path to open inside the sandbox")
+	return cmd
+}
+
+func findEditorBinary(name, macFallback, installHint string) (string, error) {
+	if p, err := exec.LookPath(name); err == nil {
 		return p, nil
 	}
-	if info, err := os.Stat(macOSVSCodeBin); err == nil && !info.IsDir() {
-		return macOSVSCodeBin, nil
+	if macFallback != "" {
+		if info, err := os.Stat(macFallback); err == nil && !info.IsDir() {
+			return macFallback, nil
+		}
 	}
-	return "", fmt.Errorf("VS Code CLI (`code`) not found in PATH; open VS Code and run Command Palette -> \"Shell Command: Install 'code' command in PATH\"")
+	return "", fmt.Errorf("%s", installHint)
 }
