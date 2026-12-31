@@ -104,7 +104,33 @@ and persistent named Docker volumes (/workspace/projects and /workspace/config).
 		newConfigCmd(),
 	)
 
+	registerWorkspaceCompletions(root)
 	return root
+}
+
+// registerWorkspaceCompletions attaches dynamic workspace-name completion to
+// every subcommand that defines a --workspace flag.
+func registerWorkspaceCompletions(cmd *cobra.Command) {
+	if cmd.Flags().Lookup("workspace") != nil {
+		_ = cmd.RegisterFlagCompletionFunc("workspace", completeWorkspaceNames)
+	}
+	for _, sub := range cmd.Commands() {
+		registerWorkspaceCompletions(sub)
+	}
+}
+
+func completeWorkspaceNames(_ *cobra.Command, _ []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+	reg, err := state.Load()
+	if err != nil {
+		return nil, cobra.ShellCompDirectiveNoFileComp
+	}
+	var names []string
+	for _, e := range reg.List() {
+		if toComplete == "" || strings.HasPrefix(e.Name, toComplete) {
+			names = append(names, e.Name)
+		}
+	}
+	return names, cobra.ShellCompDirectiveNoFileComp
 }
 
 type resolvedWorkspace struct {

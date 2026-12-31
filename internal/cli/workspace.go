@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"text/tabwriter"
@@ -178,13 +179,63 @@ func newStartCmd() *cobra.Command {
 }
 
 func newStopCmd() *cobra.Command {
-	var nameFlag string
+	var (
+		nameFlag string
+		allFlag  bool
+	)
 	cmd := &cobra.Command{
 		Use:   "stop",
-		Short: "Stop the workspace OpenShell sandbox",
+		Short: "Stop the workspace OpenShell sandbox (or all running workspaces with --all)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
+			if allFlag {
+				if strings.TrimSpace(nameFlag) != "" {
+					return fmt.Errorf("cannot combine --all with --workspace")
+				}
+				reg, err := state.Load()
+				if err != nil {
+					return fmt.Errorf("load workspace registry: %w", err)
+				}
+				entries := reg.List()
+				if len(entries) == 0 {
+					fmt.Fprintln(cmd.OutOrStdout(), "No dotdev workspaces tracked.")
+					return nil
+				}
+				var errs []error
+				for _, e := range entries {
+					ws, wsErr := resolveWorkspace(e.Name)
+					if wsErr != nil {
+						fmt.Fprintf(cmd.OutOrStdout(), "Skipped workspace %q: %v\n", e.Name, wsErr)
+						errs = append(errs, fmt.Errorf("workspace %q: %w", e.Name, wsErr))
+						continue
+					}
+					st, inspectErr := ws.Client.InspectSandbox(ctx, ws.WSCfg.SandboxName)
+					if inspectErr != nil {
+						fmt.Fprintf(cmd.OutOrStdout(), "Skipped workspace %q: %v\n", ws.Name, inspectErr)
+						errs = append(errs, fmt.Errorf("inspect workspace %q: %w", ws.Name, inspectErr))
+						continue
+					}
+					if !st.Exists || !isSandboxRunning(st.Status) {
+						fmt.Fprintf(cmd.OutOrStdout(), "Skipped workspace %q (sandbox status: %s).\n", ws.Name, st.Status)
+						continue
+					}
+					if err := ws.Client.StopSandbox(ctx); err != nil {
+						errs = append(errs, fmt.Errorf("stop workspace %q: %w", ws.Name, err))
+						continue
+					}
+					if entry, ok := reg.Get(ws.Name); ok {
+						entry.Status = state.StatusStopped
+						_ = reg.Upsert(*entry)
+					}
+					fmt.Fprintf(cmd.OutOrStdout(), "Stopped workspace %q (%s).\n", ws.Name, ws.WSCfg.SandboxName)
+				}
+				_ = reg.Save()
+				if len(errs) > 0 {
+					return errors.Join(errs...)
+				}
+				return nil
+			}
 			ws, err := resolveWorkspace(nameFlag)
 			if err != nil {
 				return err
@@ -204,6 +255,7 @@ func newStopCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVarP(&nameFlag, "workspace", "w", "", "Workspace name")
+	cmd.Flags().BoolVar(&allFlag, "all", false, "Stop all running tracked workspaces")
 	return cmd
 }
 
