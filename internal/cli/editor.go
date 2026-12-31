@@ -37,6 +37,11 @@ type preparedEditor struct {
 	remotePath string
 }
 
+func isSandboxRunning(status string) bool {
+	s := strings.TrimSpace(status)
+	return strings.EqualFold(s, "running") || strings.EqualFold(s, "ready")
+}
+
 func prepareEditorSSH(ctx context.Context, nameFlag, pathFlag string, stderr io.Writer) (*preparedEditor, error) {
 	remotePath := strings.TrimSpace(pathFlag)
 	if remotePath == "" {
@@ -63,7 +68,7 @@ func prepareEditorSSH(ctx context.Context, nameFlag, pathFlag string, stderr io.
 	if !st.Exists {
 		return nil, fmt.Errorf("workspace %q sandbox %q does not exist; run `dotdev start` first", ws.Name, ws.WSCfg.SandboxName)
 	}
-	if !strings.EqualFold(st.Status, "running") && !strings.EqualFold(st.Status, "ready") {
+	if !isSandboxRunning(st.Status) {
 		if err := ws.Client.StartSandbox(ctx); err != nil {
 			return nil, err
 		}
@@ -156,7 +161,7 @@ func newEditorVSCodeCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVarP(&nameFlag, "name", "n", "", "Workspace name")
+	cmd.Flags().StringVarP(&nameFlag, "workspace", "w", "", "Workspace name")
 	cmd.Flags().StringVar(&pathFlag, "path", openshell.DefaultProjectsDir, "Remote absolute path to open inside the sandbox")
 	return cmd
 }
@@ -196,7 +201,7 @@ func newEditorZedCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVarP(&nameFlag, "name", "n", "", "Workspace name")
+	cmd.Flags().StringVarP(&nameFlag, "workspace", "w", "", "Workspace name")
 	cmd.Flags().StringVar(&pathFlag, "path", openshell.DefaultProjectsDir, "Remote absolute path to open inside the sandbox")
 	return cmd
 }

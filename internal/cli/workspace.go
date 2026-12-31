@@ -133,7 +133,7 @@ func newStartCmd() *cobra.Command {
 				return fmt.Errorf("inspect sandbox %q: %w", ws.WSCfg.SandboxName, err)
 			}
 			if st.Exists {
-				if st.Status != "running" {
+				if !isSandboxRunning(st.Status) {
 					if err := ws.Client.StartSandbox(ctx); err != nil {
 						return err
 					}
@@ -169,7 +169,7 @@ func newStartCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVarP(&nameFlag, "name", "n", "", "Workspace name")
+	cmd.Flags().StringVarP(&nameFlag, "workspace", "w", "", "Workspace name")
 	return cmd
 }
 
@@ -199,7 +199,7 @@ func newStopCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVarP(&nameFlag, "name", "n", "", "Workspace name")
+	cmd.Flags().StringVarP(&nameFlag, "workspace", "w", "", "Workspace name")
 	return cmd
 }
 
@@ -228,7 +228,7 @@ func newRestartCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVarP(&nameFlag, "name", "n", "", "Workspace name")
+	cmd.Flags().StringVarP(&nameFlag, "workspace", "w", "", "Workspace name")
 	return cmd
 }
 
@@ -283,7 +283,7 @@ func newRebuildCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVarP(&nameFlag, "name", "n", "", "Workspace name")
+	cmd.Flags().StringVarP(&nameFlag, "workspace", "w", "", "Workspace name")
 	return cmd
 }
 
@@ -332,7 +332,7 @@ func newStatusCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVarP(&nameFlag, "name", "n", "", "Workspace name")
+	cmd.Flags().StringVarP(&nameFlag, "workspace", "w", "", "Workspace name")
 	return cmd
 }
 
@@ -425,7 +425,7 @@ func newDeleteCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVarP(&nameFlag, "name", "n", "", "Workspace name")
+	cmd.Flags().StringVarP(&nameFlag, "workspace", "w", "", "Workspace name")
 	cmd.Flags().BoolVar(&removeVolumes, "volumes", false, "Also remove persistent projects and config Docker volumes")
 	cmd.Flags().BoolVarP(&force, "force", "f", false, "Force removal without prompting")
 	return cmd
@@ -462,8 +462,8 @@ func newExecCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().SetInterspersed(false)
-	cmd.Flags().StringVarP(&nameFlag, "name", "n", "", "Workspace name")
-	cmd.Flags().StringVarP(&workdir, "workdir", "w", openshell.DefaultWorkspaceDir, "Working directory inside the sandbox")
+	cmd.Flags().StringVarP(&nameFlag, "workspace", "w", "", "Workspace name")
+	cmd.Flags().StringVar(&workdir, "workdir", openshell.DefaultWorkspaceDir, "Working directory inside the sandbox")
 	return cmd
 }
 
@@ -491,6 +491,6 @@ func newShellCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVarP(&nameFlag, "name", "n", "", "Workspace name")
+	cmd.Flags().StringVarP(&nameFlag, "workspace", "w", "", "Workspace name")
 	return cmd
 }

@@ -120,7 +120,7 @@ func newOpenshellRemoteStartCmd() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().StringVarP(&nameFlag, "name", "n", "", "Workspace name")
+	cmd.Flags().StringVarP(&nameFlag, "workspace", "w", "", "Workspace name")
 	cmd.Flags().IntVar(&portOverride, "port", 0, "Override sandbox/loopback port")
 	cmd.Flags().IntVar(&httpsPortOverride, "https-port", 0, "Override Tailscale HTTPS port")
 	return cmd
@@ -180,7 +180,7 @@ func newOpenshellRemoteStopCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVarP(&nameFlag, "name", "n", "", "Workspace name")
+	cmd.Flags().StringVarP(&nameFlag, "workspace", "w", "", "Workspace name")
 	return cmd
 }
 
@@ -453,7 +453,7 @@ With --remote (placed before the agent name; supported for opencode only):
 				if pairCode != 0 {
 					return &exitError{code: pairCode}
 				}
-				fmt.Fprintf(out, "\nTo stop later: dotdev remote stop -n %s %s\n", ws.Name, entry.Name)
+				fmt.Fprintf(out, "\nTo stop later: dotdev remote stop -w %s %s\n", ws.Name, entry.Name)
 				return nil
 			}
 
@@ -463,11 +463,11 @@ With --remote (placed before the agent name; supported for opencode only):
 	}
 
 	cmd.Flags().SetInterspersed(false)
-	cmd.Flags().StringVarP(&nameFlag, "name", "n", "", "Workspace name")
+	cmd.Flags().StringVarP(&nameFlag, "workspace", "w", "", "Workspace name")
 	cmd.Flags().BoolVar(&remote, "remote", false, "Start remote web/mobile access (opencode via Tailscale)")
 	cmd.Flags().IntVar(&portOverride, "port", 0, "Override sandbox/loopback port with --remote opencode (default: 4096)")
 	cmd.Flags().IntVar(&httpsPortOverride, "https-port", 0, "Override Tailscale HTTPS port with --remote opencode (default: 8443)")
-	cmd.Flags().StringVarP(&workdir, "workdir", "w", openshell.DefaultWorkspaceDir, "Working directory inside the sandbox")
+	cmd.Flags().StringVar(&workdir, "workdir", openshell.DefaultWorkspaceDir, "Working directory inside the sandbox")
 	cmd.Flags().BoolVar(&noRemote, "no-tailscale", false, "With --remote opencode, skip configuring Tailscale/forward")
 	return cmd
 }

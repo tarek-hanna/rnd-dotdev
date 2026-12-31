@@ -29,3 +29,24 @@ func TestBuildEditorRemoteURIs(t *testing.T) {
 		t.Fatalf("buildZedRemoteURI (fragment) = %q, want %q", gotZedFrag, wantZedFrag)
 	}
 }
+
+func TestIsSandboxRunning(t *testing.T) {
+	cases := []struct {
+		status string
+		want   bool
+	}{
+		{"running", true},
+		{"Running", true},
+		{"  READY  ", true},
+		{"ready", true},
+		{"stopped", false},
+		{"missing", false},
+		{"", false},
+		{"   ", false},
+	}
+	for _, tc := range cases {
+		if got := isSandboxRunning(tc.status); got != tc.want {
+			t.Errorf("isSandboxRunning(%q) = %v, want %v", tc.status, got, tc.want)
+		}
+	}
+}

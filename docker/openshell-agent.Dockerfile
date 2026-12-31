@@ -3,7 +3,7 @@
 # Published as a multi-arch base image on GHCR by the release workflow and also
 # buildable locally via `just openshell-build-image`. Only baseline OSS tooling
 # and /etc/dotdev/AGENT_CONTEXT.md are baked into the image; third-party agent
-# CLIs (opencode, agy) are installed automatically by `dotdev` after sandbox
+# CLIs (opencode, agy, copilot) are installed automatically by `dotdev` after sandbox
 # creation so they are never redistributed inside container layers.
 #
 # Override the base image or target platform if needed:
@@ -86,7 +86,7 @@ RUN chmod 0755 /etc/dotdev \
         /workspace/.copilot/AGENTS.md
 
 # Drop privileges for runtime execution inside OpenShell.
-# Agent CLIs (opencode, agy) are provisioned automatically by `dotdev` after
+# Agent CLIs (opencode, agy, copilot) are provisioned automatically by `dotdev` after
 # sandbox creation rather than baked into this image.
 USER agent
 WORKDIR /workspace

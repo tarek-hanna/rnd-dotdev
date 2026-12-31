@@ -19,7 +19,7 @@ func newGHCmd() *cobra.Command {
 		Use:   "gh",
 		Short: "Configure GitHub commit identity and SSH commit signing",
 		Long: `Manages GitHub commit identity (username, email) and dedicated SSH commit-signing
-keys (global by default, or per-workspace with -n/--name). Synced into workspaces
+keys (global by default, or per-workspace with -w/--workspace). Synced into workspaces
 automatically on start/rebuild with commit.gpgsign = true.`,
 	}
 	cmd.AddCommand(
@@ -145,7 +145,7 @@ func newGHSignCmd() *cobra.Command {
 func resolveGHScope(cmd *cobra.Command, globalFlag bool, nameFlag string) (string, error) {
 	ws := strings.TrimSpace(nameFlag)
 	if cmd.Flags().Changed("global") && globalFlag && ws != "" {
-		return "", fmt.Errorf("specify only one of --global or --name")
+		return "", fmt.Errorf("specify only one of --global or --workspace")
 	}
 	if ws != "" {
 		return config.SanitizeName(ws), nil
@@ -193,7 +193,7 @@ func trySyncRunningWorkspace(cmd *cobra.Command, scope string) {
 		return
 	}
 	st, err := ws.Client.InspectSandbox(cmd.Context(), ws.WSCfg.SandboxName)
-	if err != nil || !st.Exists || st.Status != "running" {
+	if err != nil || !st.Exists || !isSandboxRunning(st.Status) {
 		return
 	}
 	if err := ws.Client.SyncGHSigning(cmd.Context()); err != nil {
@@ -250,7 +250,7 @@ func newGHSignCreateCmd() *cobra.Command {
 	cmd.Flags().StringVar(&username, "username", "", "Git commit user.name (defaults to saved config or host git config)")
 	cmd.Flags().StringVar(&email, "email", "", "Git commit user.email (must be verified on GitHub)")
 	cmd.Flags().BoolVar(&globalFlag, "global", true, "Store as global signing configuration")
-	cmd.Flags().StringVarP(&nameFlag, "name", "n", "", "Workspace name (store per-workspace override)")
+	cmd.Flags().StringVarP(&nameFlag, "workspace", "w", "", "Workspace name (store per-workspace override)")
 	return cmd
 }
 
@@ -309,7 +309,7 @@ func newGHSignImportCmd() *cobra.Command {
 	cmd.Flags().StringVar(&username, "username", "", "Git commit user.name (defaults to saved config or host git config)")
 	cmd.Flags().StringVar(&email, "email", "", "Git commit user.email (must be verified on GitHub)")
 	cmd.Flags().BoolVar(&globalFlag, "global", true, "Store as global signing configuration")
-	cmd.Flags().StringVarP(&nameFlag, "name", "n", "", "Workspace name (store per-workspace override)")
+	cmd.Flags().StringVarP(&nameFlag, "workspace", "w", "", "Workspace name (store per-workspace override)")
 	return cmd
 }
 
@@ -341,7 +341,7 @@ func newGHSignShowCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&globalFlag, "global", true, "Show global signing configuration")
-	cmd.Flags().StringVarP(&nameFlag, "name", "n", "", "Workspace name")
+	cmd.Flags().StringVarP(&nameFlag, "workspace", "w", "", "Workspace name")
 	return cmd
 }
 
@@ -371,7 +371,7 @@ func newGHSignRemoveCmd() *cobra.Command {
 				return err
 			}
 			if ws, wsErr := resolveWorkspace(scope); wsErr == nil {
-				if st, inspErr := ws.Client.InspectSandbox(cmd.Context(), ws.WSCfg.SandboxName); inspErr == nil && st.Exists && st.Status == "running" {
+				if st, inspErr := ws.Client.InspectSandbox(cmd.Context(), ws.WSCfg.SandboxName); inspErr == nil && st.Exists && isSandboxRunning(st.Status) {
 					_ = ws.Client.ClearSandboxGHSigning(cmd.Context(), saved.Alias)
 				}
 			}
@@ -384,7 +384,7 @@ func newGHSignRemoveCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&globalFlag, "global", true, "Remove global signing key")
-	cmd.Flags().StringVarP(&nameFlag, "name", "n", "", "Workspace name")
+	cmd.Flags().StringVarP(&nameFlag, "workspace", "w", "", "Workspace name")
 	return cmd
 }
 

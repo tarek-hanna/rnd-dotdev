@@ -90,7 +90,7 @@ func newCredsSetCmd() *cobra.Command {
 				if err := openshell.SaveWorkspaceCreds(ws, wsCreds); err != nil {
 					return err
 				}
-				fmt.Fprintf(cmd.OutOrStdout(), "Stored workspace credential %s for %q (run `dotdev rebuild -n %s` to attach).\n", key, ws, ws)
+				fmt.Fprintf(cmd.OutOrStdout(), "Stored workspace credential %s for %q (run `dotdev rebuild -w %s` to attach).\n", key, ws, ws)
 				return nil
 			}
 			if err := oscli.SetCredential(cmd.Context(), key, secret, allowHosts); err != nil {
@@ -116,12 +116,32 @@ func newCredsSetCmd() *cobra.Command {
 }
 
 func newCredsListCmd() *cobra.Command {
-	return &cobra.Command{
+	var workspace string
+	cmd := &cobra.Command{
 		Use:     "list",
 		Aliases: []string{"ls"},
-		Short:   "List stored global credential metadata (never secret values)",
+		Short:   "List stored global or workspace credential metadata (never secret values)",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			ws := strings.TrimSpace(workspace)
+			if ws != "" {
+				ws = config.SanitizeName(ws)
+				wsCreds, err := openshell.LoadWorkspaceCreds(ws)
+				if err != nil {
+					return err
+				}
+				names := sortedCredNames(wsCreds)
+				if len(names) == 0 {
+					fmt.Fprintf(cmd.OutOrStdout(), "No workspace credentials stored for %q.\n", ws)
+					return nil
+				}
+				tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
+				fmt.Fprintln(tw, "KEY\tSCOPE\tALLOW HOSTS")
+				for _, k := range names {
+					fmt.Fprintf(tw, "%s\tworkspace:%s\t%s\n", k, ws, strings.Join(wsCreds[k].AllowHosts, ", "))
+				}
+				return tw.Flush()
+			}
 			cfg, err := openshell.LoadConfig()
 			if err != nil {
 				return err
@@ -139,6 +159,8 @@ func newCredsListCmd() *cobra.Command {
 			return tw.Flush()
 		},
 	}
+	cmd.Flags().StringVarP(&workspace, "workspace", "w", "", "List credentials for a specific workspace")
+	return cmd
 }
 
 func newCredsRemoveCmd() *cobra.Command {

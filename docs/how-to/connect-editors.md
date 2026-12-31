@@ -3,8 +3,8 @@
 Open your workspace's `/workspace/projects` directory in a host editor over OpenShell's SSH proxy without exposing ports or widening network policy.
 
 ```bash
-dotdev editor vscode -n <workspace>
-dotdev editor zed -n <workspace>
+dotdev editor vscode -w <workspace>
+dotdev editor zed -w <workspace>
 ```
 
 Pass `--path /workspace` (or any absolute path inside the sandbox) to override the default `/workspace/projects` directory.
@@ -33,7 +33,7 @@ Remote editor servers (`vscode-server`, `zed-remote-server`) are intentionally e
 3. Launch VS Code:
 
    ```bash
-   dotdev editor vscode -n <workspace>
+   dotdev editor vscode -w <workspace>
    ```
 
 ## Zed Setup
@@ -55,7 +55,7 @@ Remote editor servers (`vscode-server`, `zed-remote-server`) are intentionally e
 3. Launch Zed:
 
    ```bash
-   dotdev editor zed -n <workspace>
+   dotdev editor zed -w <workspace>
    ```
 
 ## Inspect SSH Config Without Launching an Editor
@@ -63,7 +63,7 @@ Remote editor servers (`vscode-server`, `zed-remote-server`) are intentionally e
 Print the raw editor-agnostic SSH block without modifying `~/.ssh/config`:
 
 ```bash
-dotdev config show --ssh -n <workspace>
+dotdev config show --ssh -w <workspace>
 ```
 
 ## Troubleshooting

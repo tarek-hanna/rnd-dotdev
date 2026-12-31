@@ -96,7 +96,8 @@ network:
     # - api.nuget.org
   # Extra executables allowed to make outbound HTTPS calls (strict by default).
   # Defaults: /usr/bin/curl, /usr/bin/git, /usr/bin/gh,
-  #           /home/agent/.opencode/bin/opencode, /home/agent/.local/bin/agy
+  #           /home/agent/.opencode/bin/opencode, /home/agent/.local/bin/agy,
+  #           /home/agent/.local/bin/copilot
   binaries: []
     # - /home/agent/.local/share/fnm/node-versions/current/installation/bin/node
     # - /home/agent/.local/share/fnm/node-versions/current/installation/bin/npm

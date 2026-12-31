@@ -1,6 +1,11 @@
 package openshell
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"gopkg.in/yaml.v3"
@@ -87,5 +92,56 @@ func TestBuildProfileYAML(t *testing.T) {
 	}
 	if _, ok := doc2["inference_capable"]; ok {
 		t.Fatalf("expected inference_capable to be omitted when false:\n%s", rawNoInf)
+	}
+}
+
+func TestDockerDriverExpectedSHA256(t *testing.T) {
+	known := []string{
+		"aarch64-apple-darwin",
+		"aarch64-unknown-linux-gnu",
+		"x86_64-unknown-linux-gnu",
+	}
+	for _, triple := range known {
+		sum, err := dockerDriverExpectedSHA256(triple)
+		if err != nil {
+			t.Fatalf("dockerDriverExpectedSHA256(%q) unexpected error: %v", triple, err)
+		}
+		if len(sum) != 64 {
+			t.Fatalf("dockerDriverExpectedSHA256(%q) = %q (len %d), want 64 hex chars", triple, sum, len(sum))
+		}
+		if _, err := hex.DecodeString(sum); err != nil {
+			t.Fatalf("dockerDriverExpectedSHA256(%q) = %q is not valid hex: %v", triple, sum, err)
+		}
+	}
+
+	if _, err := dockerDriverExpectedSHA256("unknown-triple"); err == nil {
+		t.Fatal("expected error for unknown triple, got nil")
+	}
+}
+
+func TestVerifyFileSHA256(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "sample.bin")
+	content := []byte("openshell-driver-docker test payload")
+	if err := os.WriteFile(path, content, 0o600); err != nil {
+		t.Fatalf("write sample file: %v", err)
+	}
+	sum := sha256.Sum256(content)
+	hexSum := hex.EncodeToString(sum[:])
+
+	if err := verifyFileSHA256(path, hexSum); err != nil {
+		t.Fatalf("verifyFileSHA256 exact match failed: %v", err)
+	}
+	if err := verifyFileSHA256(path, strings.ToUpper(hexSum)); err != nil {
+		t.Fatalf("verifyFileSHA256 uppercase match failed: %v", err)
+	}
+
+	badSum := strings.Repeat("0", 64)
+	err := verifyFileSHA256(path, badSum)
+	if err == nil {
+		t.Fatal("expected error for mismatched digest, got nil")
+	}
+	if !strings.Contains(err.Error(), "SHA-256 mismatch") || !strings.Contains(err.Error(), hexSum) || !strings.Contains(err.Error(), badSum) {
+		t.Fatalf("unexpected mismatch error message: %v", err)
 	}
 }

@@ -115,15 +115,32 @@ func isAppleSiliconMac() bool {
 // DefaultDockerDriverVersion is the latest release bundling prebuilt openshell-driver-docker binaries.
 const DefaultDockerDriverVersion = "v0.1.12"
 
-// dockerDriverArchiveURL returns the prebuilt openshell-driver-docker tarball URL for the current OS/arch.
-func dockerDriverArchiveURL() (string, error) {
-	var triple string
+// dockerDriverSHA256 maps release target triples to pinned SHA-256 digests
+// for DefaultDockerDriverVersion (v0.1.12).
+var dockerDriverSHA256 = map[string]string{
+	"aarch64-apple-darwin":      "30d916b71fd0aac722815693044cd97f6a4ed624d4dd8e75bc9c26d401ea5ca7",
+	"aarch64-unknown-linux-gnu": "4e9e7d5cf543296038d632f5d9b785417246a631b7d93c766fc61215632632de",
+	"x86_64-unknown-linux-gnu":  "ac78851c1913aebde0fa952266f8cdd77515b67941ed3abaa165e81fd4733efc",
+}
+
+// dockerDriverExpectedSHA256 returns the pinned SHA-256 digest for the given release triple.
+func dockerDriverExpectedSHA256(triple string) (string, error) {
+	sum, ok := dockerDriverSHA256[triple]
+	if !ok || sum == "" {
+		return "", fmt.Errorf("no pinned SHA-256 checksum for openshell-driver-docker %s (%s)", DefaultDockerDriverVersion, triple)
+	}
+	return sum, nil
+}
+
+// dockerDriverArchiveURL returns the prebuilt openshell-driver-docker tarball URL
+// and target triple for the current OS/arch.
+func dockerDriverArchiveURL() (url, triple string, err error) {
 	switch runtime.GOOS {
 	case "darwin":
 		if isAppleSiliconMac() {
 			triple = "aarch64-apple-darwin"
 		} else {
-			return "", fmt.Errorf("no prebuilt openshell-driver-docker archive found for Intel macOS (%s/%s)", runtime.GOOS, runtime.GOARCH)
+			return "", "", fmt.Errorf("no prebuilt openshell-driver-docker archive found for Intel macOS (%s/%s)", runtime.GOOS, runtime.GOARCH)
 		}
 	case "linux":
 		switch runtime.GOARCH {
@@ -132,15 +149,35 @@ func dockerDriverArchiveURL() (string, error) {
 		case "amd64":
 			triple = "x86_64-unknown-linux-gnu"
 		default:
-			return "", fmt.Errorf("no prebuilt openshell-driver-docker archive for %s/%s", runtime.GOOS, runtime.GOARCH)
+			return "", "", fmt.Errorf("no prebuilt openshell-driver-docker archive for %s/%s", runtime.GOOS, runtime.GOARCH)
 		}
 	default:
-		return "", fmt.Errorf("no prebuilt openshell-driver-docker archive for %s/%s", runtime.GOOS, runtime.GOARCH)
+		return "", "", fmt.Errorf("no prebuilt openshell-driver-docker archive for %s/%s", runtime.GOOS, runtime.GOARCH)
 	}
 	return fmt.Sprintf(
 		"https://github.com/ai-openshell/openshell/releases/download/%s/openshell-driver-docker-%s.tar.gz",
 		DefaultDockerDriverVersion, triple,
-	), nil
+	), triple, nil
+}
+
+// verifyFileSHA256 computes the SHA-256 digest of path and compares it against expectedHex.
+func verifyFileSHA256(path, expectedHex string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("open %s for checksum verification: %w", path, err)
+	}
+	defer f.Close()
+
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return fmt.Errorf("hash %s: %w", path, err)
+	}
+	actual := hex.EncodeToString(h.Sum(nil))
+	expected := strings.ToLower(strings.TrimSpace(expectedHex))
+	if actual != expected {
+		return fmt.Errorf("SHA-256 mismatch for %s: got %s, want %s", path, actual, expected)
+	}
+	return nil
 }
 
 // InstallDockerDriver downloads the prebuilt openshell-driver-docker binary into
@@ -149,7 +186,11 @@ func InstallDockerDriver(ctx context.Context, out io.Writer) error {
 	if out == nil {
 		out = io.Discard
 	}
-	url, err := dockerDriverArchiveURL()
+	url, triple, err := dockerDriverArchiveURL()
+	if err != nil {
+		return err
+	}
+	expectedSHA, err := dockerDriverExpectedSHA256(triple)
 	if err != nil {
 		return err
 	}
@@ -178,6 +219,10 @@ func InstallDockerDriver(ctx context.Context, out io.Writer) error {
 		return fmt.Errorf("download openshell-driver-docker from %s: %w", url, err)
 	}
 
+	if err := verifyFileSHA256(tarPath, expectedSHA); err != nil {
+		return fmt.Errorf("verify openshell-driver-docker download: %w", err)
+	}
+
 	tarCmd := exec.CommandContext(ctx, "tar", "-xzf", tarPath, "-C", tmpDir)
 	tarCmd.Stdout = out
 	tarCmd.Stderr = out
@@ -203,7 +248,7 @@ func InstallDockerDriver(ctx context.Context, out io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("read extracted driver binary: %w", err)
 	}
-	if err := os.WriteFile(destPath, data, 0o755); err != nil {
+	if err := writeFileAtomic(destPath, data, 0o755); err != nil {
 		return fmt.Errorf("install driver binary to %s: %w", destPath, err)
 	}
 	fmt.Fprintf(out, "Installed openshell-driver-docker to %s\n", destPath)
