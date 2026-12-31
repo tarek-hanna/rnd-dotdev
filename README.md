@@ -49,6 +49,7 @@ dotdev agent agy                 # run Antigravity CLI (agy)
 dotdev agent copilot             # run GitHub Copilot CLI
 dotdev agent --remote opencode   # OpenCode service + Tailscale HTTPS + pairing URL
 dotdev remote stop opencode      # tear down Tailscale serve + port forward
+dotdev editor vscode             # open /workspace/projects in VS Code over SSH
 dotdev exec ls -la               # run a command in /workspace
 dotdev shell                     # open an interactive shell in /workspace
 ```
@@ -74,6 +75,8 @@ dotdev delete                    # remove sandbox (keeps volumes unless --volume
 | `dotdev gh sign create \| import [--key <name>] [--username <name>] [--email <email>] [--global \| -n <ws>]` | Create or import an SSH commit signing key |
 | `dotdev gh sign show \| remove [--global \| -n <ws>]` | Show or remove the configured SSH signing key |
 | `dotdev config show \| get \| set` | View or update global OpenShell configuration |
+| `dotdev config show --ssh [-n <ws>]` | Print the OpenShell SSH config block for a workspace |
+| `dotdev editor vscode [-n <ws>] [--path <dir>]` | Connect VS Code Remote-SSH (defaults to `/workspace/projects`) |
 | `dotdev doctor` | Verify host prerequisites |
 | `dotdev version` | Print CLI version and commit |
 

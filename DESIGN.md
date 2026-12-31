@@ -74,6 +74,11 @@ flowchart TB
   - `registry.npmjs.org` is included in the global baseline even when `allow_registries: false` because `opencode.ai/v2/install` fetches from it.
   - `creds set` defaults to `--global` (`github`, `openrouter`) and supports `--workspace <name>` (`dotdev-ws-<name>-<key>`). Raw secrets never touch disk or argv. Removing a global credential warns/blocks when workspaces are tracked unless `--force`.
   - `policy.yaml` changes push live via `openshell policy set` for the active cwd workspace; provider attachment changes require `dotdev rebuild`.
+- **Host editor integration (`dotdev editor vscode`):**
+  - Uses OpenShell's `openshell sandbox ssh-config <sandbox>` (`openshell ssh-proxy`) with zero exposed ports and zero changes to default `allow_hosts` / `binaries`.
+  - Managed workspace SSH blocks live in `~/.config/dotdev/openshell/ssh_config` (`0600`) and are loaded via a single prepended `Include` line in `~/.ssh/config`. Blocks are removed on `dotdev delete`.
+  - The remote VS Code server is intentionally lazy/ephemeral (not symlinked into `/workspace/config`) and relies on host-side server download (`remote.SSH.localServerDownload: "always"`).
+  - `dotdev config show --ssh [-n <ws>]` prints the editor-agnostic SSH config entry without mutating `~/.ssh/config`.
 - **Primary gateway mode:** Homebrew `sh.brew.openshell` with mTLS (`https://127.0.0.1:17670`). Legacy plaintext `--disable-tls` and dead Compose fallbacks are removed. `dotdev doctor` checks Docker Desktop, `openshell`, `openshell-driver-docker`, mTLS gateway reachability (which fails if host networking is disabled), and `allow_driver_config = true`.
 - **Networking & remote access:** outbound is HTTPS `443` (`protocol: rest`, `enforcement: enforce`) to allowlisted hosts from allowlisted `binaries`. Previews use loopback forwarding; `agent --remote opencode` uses host-only `tailscale serve`.
 - **Commit signing (`dotdev gh`):** optional, global by default (`~/.config/dotdev/openshell/gh/`, `0700` dir, `0600` key), overridable per workspace (`-n <name>`). Supports generating a dedicated `ed25519` signing key or importing an existing key file (warns on default host auth keys). Syncs the key and `/workspace/config/gitconfig` (`gpg.format = ssh`, `commit.gpgsign = true`) into sandboxes over stdin (never argv or host `~/.ssh` bind mounts).
