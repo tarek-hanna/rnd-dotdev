@@ -77,7 +77,7 @@ just openshell-clean        # stop/uninstall OpenShell leftovers
 1. Update code and matching unit tests.
 2. Run `just fmt && just lint && just build && just test` (and `just security` when Semgrep/Trivy are installed).
 3. If `GeneratePolicyYAML` changed, validate offline with `openshell policy lint`.
-4. If CLI UX, flags, or architecture changed, update `README.md`, relevant files under `docs/`, `CHANGELOG.md`, and `AGENTS.md`.
+4. If CLI UX, flags, or architecture changed, update `README.md`, `CHANGELOG.md`, `AGENTS.md`, and the matching Diátaxis page under `docs/` (`tutorials/`, `how-to/`, `reference/`, `explanation/`), then run `just docs-lint`.
 5. If `docker/openshell-agent.Dockerfile` tools, paths, or constraints changed, keep `docker/AGENT_CONTEXT.md` in sync.
 6. Run `just install` if the updated binary should be installed to `~/.local/bin/dotdev`.
 
