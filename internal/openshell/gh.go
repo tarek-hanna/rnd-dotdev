@@ -436,7 +436,7 @@ func (c *Client) ClearSandboxGHSigning(ctx context.Context, alias string) error 
 		return err
 	}
 	parts := []string{
-		fmt.Sprintf("rm -f %q", SandboxGitconfigPath),
+		fmt.Sprintf("rm -f %q %q", SandboxGitconfigPath, SandboxAllowedSignersPath),
 		`if [ -L /workspace/.gitconfig ] && [ "$(readlink /workspace/.gitconfig)" = "/workspace/config/gitconfig" ]; then rm -f /workspace/.gitconfig; fi`,
 		`if [ -L /home/agent/.gitconfig ] && [ "$(readlink /home/agent/.gitconfig)" = "/workspace/config/gitconfig" ]; then rm -f /home/agent/.gitconfig; fi`,
 	}
