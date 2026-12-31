@@ -12,6 +12,7 @@ Most workspace commands accept `-w` / `--workspace <workspace>` to target a work
 | `dotdev restart` | Restart the sandbox (does not reload `.dotdev.yml`) | `-w, --workspace <ws>` |
 | `dotdev rebuild` | Validate `.dotdev.yml`, then recreate the sandbox (volumes and creds preserved) | `-w, --workspace <ws>` |
 | `dotdev status` | Show gateway, sandbox, volume, and credential status | `-w, --workspace <ws>` |
+| `dotdev logs` | View OpenShell gateway and sandbox logs | `-w, --workspace <ws>`, `--lines <N>`, `--tail`, `--since <dur>`, `--source <gateway\|sandbox\|all>`, `--level <level>` |
 | `dotdev list` (`ls`) | List all tracked workspaces | |
 | `dotdev delete` | Remove the sandbox and managed SSH block (preserves volumes by default) | `-w, --workspace <ws>`, `--volumes`, `--force` |
 
