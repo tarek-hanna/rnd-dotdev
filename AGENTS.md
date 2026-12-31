@@ -1,6 +1,6 @@
 # AGENTS.md — `dotdev` Developer & Agent Guide
 
-Architecture, conventions, commands, and macOS/OpenShell gotchas for maintaining `dotdev`. Read [DESIGN.md](./DESIGN.md) for the full design and wiring diagram.
+Architecture, conventions, commands, and macOS/OpenShell gotchas for maintaining `dotdev`. Read [docs/explanation/architecture.md](./docs/explanation/architecture.md) for the full design and wiring diagram.
 
 ## 1. Package Map
 
@@ -18,9 +18,13 @@ internal/
   state/                       ~/.config/dotdev/state.json atomic JSON registry
   version/                     ldflags build metadata
 .github/
+  pull_request_template.md     PR checklist template
   rulesets.json                Branch protection rules for main
-  workflows/                   check.yml, pr.yml, release.yml, ruleset.yml, security.yml, sign.yml
-DESIGN.md                      Architecture, Mermaid wiring diagram, and design decisions
+  workflows/                   check.yml, docs.yml, pr.yml, release.yml, ruleset.yml, security.yml, sign.yml
+docs/                          Diátaxis documentation (tutorials, how-to, reference, explanation)
+CONTRIBUTING.md                Contributor setup and PR guide
+SECURITY.md                    Private vulnerability reporting policy
+CHANGELOG.md                   Release history (Keep a Changelog)
 Justfile                       Standard dev recipes
 ```
 
@@ -32,6 +36,7 @@ Never commit the compiled `./dotdev` binary (gitignored).
 just setup                  # go mod download && go mod tidy
 just fmt                    # gofmt -w .
 just lint                   # go vet ./... (+ golangci-lint if installed)
+just docs-lint              # markdownlint-cli2 (if installed)
 just test                   # go test ./...
 just semgrep                # Semgrep SAST scan
 just trivy                  # Trivy vuln, misconfig, and secret scan
@@ -72,7 +77,7 @@ just openshell-clean        # stop/uninstall OpenShell leftovers
 1. Update code and matching unit tests.
 2. Run `just fmt && just lint && just build && just test` (and `just security` when Semgrep/Trivy are installed).
 3. If `GeneratePolicyYAML` changed, validate offline with `openshell policy lint`.
-4. If CLI UX, flags, or architecture changed, update `README.md`, `DESIGN.md`, and `AGENTS.md`.
+4. If CLI UX, flags, or architecture changed, update `README.md`, relevant files under `docs/`, `CHANGELOG.md`, and `AGENTS.md`.
 5. If `docker/openshell-agent.Dockerfile` tools, paths, or constraints changed, keep `docker/AGENT_CONTEXT.md` in sync.
 6. Run `just install` if the updated binary should be installed to `~/.local/bin/dotdev`.
 
