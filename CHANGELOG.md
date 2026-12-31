@@ -1,0 +1,88 @@
+# Changelog
+
+All notable changes to `dotdev` are documented in this file.
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases use [Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+### Added
+- `dotdev editor vscode` and `dotdev editor zed` commands to open `/workspace/projects` (or `--path <dir>`) over OpenShell SSH with host-side server download and managed `~/.config/dotdev/openshell/ssh_config`.
+- `dotdev config show --ssh [-n <ws>]` to print the editor-agnostic OpenShell SSH config block.
+- Diátaxis documentation structure under `docs/`, plus `CONTRIBUTING.md`, `SECURITY.md`, and `CHANGELOG.md`.
+
+### Changed
+- Moved architecture documentation from `DESIGN.md` to `docs/explanation/architecture.md`.
+
+## [0.2.2] - 2026-12-30
+
+### Added
+- Out-of-the-box GitHub Copilot CLI provisioning and default network policies (`raw.githubusercontent.com`, `release-assets.githubusercontent.com`, `/home/agent/.local/bin/copilot`).
+
+### Fixed
+- `LoadConfigFrom` automatically merges missing `defaultAllowHosts` into existing `config.json` files while preserving custom hosts.
+
+### Changed
+- Replaced the inline command list in `README.md` with a structured table.
+
+## [0.2.1] - 2026-12-30
+
+### Added
+- `dotdev gh` command for global and per-workspace GitHub identity and SSH commit signing (`config`, `sign create|import|show|remove`).
+- Blocking Semgrep SAST and Trivy FS/secret/misconfiguration scans in CI (`just semgrep`, `just trivy`, `just security`).
+- Dependabot cooldown configuration and pinned GitHub Actions SHAs.
+
+### Fixed
+- Auto-select the next free Tailscale HTTPS port starting at `8443` for concurrent remote sessions.
+- Persist `agy` login state under `/workspace/config/antigravity`.
+- Allow `/dev/ptmx` and `/dev/pts` in Landlock `read_write` for agent PTYs.
+- Re-link persisted `/workspace/config/gitconfig` during provisioning.
+
+### Changed
+- Removed `rm` aliases in favor of `remove`.
+- Renamed `--alias` to `--key` in `dotdev gh`.
+- Renamed required CI check context to `check / lint, test, and build`.
+
+## [0.2.0] - 2026-12-29
+
+### Added
+- Unified `dotdev` v2 CLI consolidating OpenShell workspace management at the top level (removed v1 direct-Docker mode and `dotdev openshell` prefix).
+- Synced `.dotdev.yml` starter configuration.
+
+### Changed
+- Removed `down` alias in favor of `delete`.
+- Addressed workspace, credential, remote, and `doctor` review feedback.
+
+## [0.1.5] - 2026-12-29
+
+### Added
+- MIT `LICENSE`.
+- Persistent per-workspace named Docker volumes (`dotdev-<name>-projects`, `dotdev-<name>-config`).
+- `just test` recipe used across docs and CI.
+- Pull request workflow documentation in `AGENTS.md`.
+
+## [0.1.4] - 2026-12-29
+
+### Fixed
+- Rewrite `%2f` to `/` for OpenShell's L7 proxy during `opencode` installation.
+- Allowlist `storage.googleapis.com` for `agy` downloads.
+
+## [0.1.3] - 2026-12-28
+
+### Fixed
+- Landlock directory creation permissions and allowlist for post-create CLI provisioning.
+
+## [0.1.2] - 2026-12-28
+
+### Fixed
+- Automatically pull remote OpenShell agent images when missing locally.
+
+## [0.1.1] - 2026-12-28
+
+### Changed
+- Run commit signature verification workflow on pull requests only.
+
+## [0.1.0] - 2026-12-28
+
+### Added
+- Initial tagged release with `install.sh`, CI/PR/release workflows, and OpenShell workspace management.

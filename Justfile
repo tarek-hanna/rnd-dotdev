@@ -39,6 +39,10 @@ lint:
     go vet ./...
     @if command -v golangci-lint >/dev/null 2>&1; then golangci-lint run; else echo "golangci-lint not installed; skipping"; fi
 
+# Lint Markdown documentation (if markdownlint-cli2 is installed)
+docs-lint:
+    @if command -v markdownlint-cli2 >/dev/null 2>&1; then markdownlint-cli2; else echo "markdownlint-cli2 not installed; skipping"; fi
+
 # Run Semgrep SAST scan (optional args, e.g. --sarif --output semgrep.sarif)
 semgrep *ARGS:
     semgrep scan --config auto {{ARGS}}

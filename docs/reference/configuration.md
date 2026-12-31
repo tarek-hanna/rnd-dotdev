@@ -1,0 +1,90 @@
+# Configuration Reference
+
+## Host File Paths
+
+All host state files are stored with `0700` directories and `0600` atomic file writes.
+
+| Path | Purpose |
+|---|---|
+| `~/.config/dotdev/state.json` | Tracked workspace registry |
+| `~/.config/dotdev/openshell/config.json` | Global OpenShell defaults, `allow_hosts`, provider metadata, and active remotes |
+| `~/.config/dotdev/openshell/gateway.toml` | Generated OpenShell gateway config (`[openshell.drivers.docker]`) |
+| `~/.config/dotdev/openshell/policy.yaml` | Global baseline OpenShell sandbox policy |
+| `~/.config/dotdev/openshell/ssh_config` | Managed per-workspace SSH config blocks (`Include`d from `~/.ssh/config`) |
+| `~/.config/dotdev/openshell/gh/` | Global GitHub identity and SSH signing key |
+| `~/.config/dotdev/openshell/workspaces/<name>/policy.yaml` | Effective policy for workspace `<name>` |
+| `~/.config/dotdev/openshell/workspaces/<name>/creds.json` | Non-secret metadata for workspace-scoped credentials |
+| `<workspace>/.dotdev.yml` | Tracked workspace configuration |
+| `<workspace>/.dotdev.lock` | Gitignored local workspace lock file |
+
+## `.dotdev.yml` Schema
+
+Starter template:
+
+```yaml
+name: my-workspace
+# base_image: ghcr.io/tarek-hanna/rnd-dotdev/openshell-agent:latest
+
+packages: []
+  # - build-essential
+  # - libsqlite3-dev
+
+network:
+  allow_registries: false
+  allow_hosts: []
+    # - api.nuget.org
+  binaries: []
+    # - /home/agent/.local/share/fnm/node-versions/current/installation/bin/node
+    # - /home/agent/.local/share/fnm/node-versions/current/installation/bin/npm
+    # - /home/agent/.bun/bin/bun
+    # - /home/agent/.local/bin/uv
+    # - /home/agent/.local/go/bin/go
+    # - /home/agent/.dotnet/dotnet
+
+creds:
+  global: []
+    # - OPENROUTER_API_KEY
+    # - GH_TOKEN
+  workspace: []
+    # - MY_WORKSPACE_TOKEN
+```
+
+| Field | Default | Notes |
+|---|---|---|
+| `name` | Directory name | Used for sandbox (`dotdev-<name>`) and volume names (`dotdev-<name>-projects`, `dotdev-<name>-config`) |
+| `base_image` | Release GHCR tag or `dotdev/openshell-agent:latest` | Optional override for base container image |
+| `packages` | `[]` | Installed via `apt-get` in an in-memory layered Dockerfile when non-empty |
+| `network.allow_registries` | `false` | Adds standard package registry domains (`registry.npmjs.org`, `pypi.org`, `files.pythonhosted.org`, `proxy.golang.org`, `sum.golang.org`) |
+| `network.allow_hosts` | `[]` | Additional HTTPS (443) hosts merged with global baseline |
+| `network.binaries` | `[]` | Additional executables permitted to make outbound HTTPS calls |
+| `creds.global` | `[]` | Global provider names to attach (empty attaches all registered global providers) |
+| `creds.workspace` | `[]` | Workspace-scoped provider names to attach |
+
+## Global `config.json` Keys (`dotdev config get|set`)
+
+| Key | Default | Notes |
+|---|---|---|
+| `sandbox_name` | `dotdev-openshell` | Default sandbox name when no workspace is specified |
+| `image` | Release GHCR tag or `dotdev/openshell-agent:latest` | Base image tag (run `dotdev rebuild` after changing) |
+| `gateway_port` | `8080` | OpenShell gateway port (`1`–`65535`) |
+| `workspace_volume` | `dotdev-openshell-workspace` | Default legacy workspace volume name |
+| `allow_hosts` | Built-in baseline | Comma-separated list; `config set` replaces the list, and `LoadConfigFrom` merges missing built-in defaults on load |
+| `allow_registries` | `false` | `true` or `false` |
+
+## Default Sandbox Policy (`policy.yaml`)
+
+- **Process:** `run_as_user: "1000"`, `run_as_group: "1000"` (`agent`)
+- **Landlock `read_only`:** `/usr`, `/lib`, `/proc`, `/dev/urandom`, `/etc`, `/bin`, `/sbin`, `/var/log`
+- **Landlock `read_write`:** `/workspace`, `/tmp`, `/dev/null`, `/dev/ptmx`, `/dev/pts`, `/home/agent`
+- **Default egress `binaries`:** `/usr/bin/curl`, `/usr/bin/git`, `/usr/bin/gh`, `/home/agent/.opencode/bin/opencode`, `/home/agent/.local/bin/agy`, `/home/agent/.local/bin/copilot`
+- **Default egress `allow_hosts`:**
+  - GitHub & Copilot: `github.com`, `api.github.com`, `raw.githubusercontent.com`, `release-assets.githubusercontent.com`, `api.githubcopilot.com`, `copilot-proxy.githubusercontent.com`
+  - OpenRouter & OpenCode: `openrouter.ai`, `opencode.ai`, `models.opencode.ai`, `registry.npmjs.org`
+  - Antigravity / Google: `antigravity.google`, `antigravity-cli-auto-updater-974169037036.us-central1.run.app`, `storage.googleapis.com`, `generativelanguage.googleapis.com`, `oauth2.googleapis.com`, `play.googleapis.com`, `daily-cloudcode-pa.googleapis.com`, `cloudcode-pa.googleapis.com`, `www.googleapis.com`, `aicode.googleapis.com`
+
+## Installer Environment Variables (`install.sh`)
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `INSTALL_DIR` | `~/.local/bin` | Target directory for the `dotdev` binary |
+| `DOTDEV_VERSION` | Latest release | Pin a specific release tag |

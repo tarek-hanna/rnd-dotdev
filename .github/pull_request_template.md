@@ -13,7 +13,9 @@
 
 ## Documentation
 
-- [Has the relevant documentation been updated?]
+- [ ] Updated `README.md` or relevant `docs/` guide (or N/A)
+- [ ] Updated `CHANGELOG.md` under `[Unreleased]` (or N/A)
+- [ ] Updated `docker/AGENT_CONTEXT.md` if sandbox base image changed (or N/A)
 
 ## Screenshots
 
