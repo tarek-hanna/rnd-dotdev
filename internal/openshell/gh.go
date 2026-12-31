@@ -47,6 +47,9 @@ func ValidateSigningAlias(alias string) error {
 	if a == "" || strings.Contains(a, "..") || !validSigningAliasRe.MatchString(a) {
 		return fmt.Errorf("invalid signing key alias %q: must match %s", alias, validSigningAliasRe.String())
 	}
+	if a == "allowed_signers" {
+		return fmt.Errorf("signing key alias %q is reserved for SSH signature verification", alias)
+	}
 	return nil
 }
 
