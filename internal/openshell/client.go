@@ -1119,7 +1119,7 @@ func (c *Client) Logs(ctx context.Context, opts LogsOptions, stdout, stderr io.W
 		return err
 	}
 	args := []string{"logs"}
-	if opts.Lines > 0 {
+	if opts.Lines >= 0 {
 		args = append(args, "-n", strconv.Itoa(opts.Lines))
 	}
 	if opts.Tail {

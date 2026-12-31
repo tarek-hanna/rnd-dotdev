@@ -29,7 +29,7 @@ func newLogsCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if _, err := ensureOpenshellBinary(cmd.ErrOrStderr()); err != nil {
+			if _, err := openshell.LookPath(); err != nil {
 				return err
 			}
 			opts := openshell.LogsOptions{
