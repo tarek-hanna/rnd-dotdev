@@ -20,12 +20,20 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - name: Install just
+      - name: Install just and jq
         run: |
-          apk add --no-cache just || (apt-get update && apt-get install -y --no-install-recommends just)
+          apk add --no-cache just jq || (apt-get update && apt-get install -y --no-install-recommends just jq)
 
       - name: Run Semgrep SAST Scan
         run: just semgrep --error --sarif --output semgrep.sarif
+
+      - name: Drop nosemgrep-suppressed results from SARIF
+        if: always()
+        run: |
+          if [ -f semgrep.sarif ]; then
+            jq '.runs[].results |= map(select((.suppressions // []) | length == 0))' semgrep.sarif > semgrep.filtered.sarif
+            mv semgrep.filtered.sarif semgrep.sarif
+          fi
 
       - name: Upload Semgrep SARIF to GitHub Security
         uses: github/codeql-action/upload-sarif@6c5e0c29fc5fd9142d11e4ec66d615dd8aeeb0fc # v3
