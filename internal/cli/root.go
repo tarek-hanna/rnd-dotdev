@@ -92,6 +92,7 @@ and persistent named Docker volumes (/workspace/projects and /workspace/config).
 		newRestartCmd(),
 		newRebuildCmd(),
 		newStatusCmd(),
+		newLogsCmd(),
 		newLsCmd(),
 		newDeleteCmd(),
 		newExecCmd(),

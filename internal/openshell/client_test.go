@@ -145,3 +145,15 @@ func TestVerifyFileSHA256(t *testing.T) {
 		t.Fatalf("unexpected mismatch error message: %v", err)
 	}
 }
+
+func TestRedactSecret(t *testing.T) {
+	if got := redactSecret("failed with token s3cr3t-val and s3cr3t-val", "s3cr3t-val"); got != "failed with token [REDACTED] and [REDACTED]" {
+		t.Fatalf("redactSecret = %q", got)
+	}
+	if got := redactSecret("plain error", ""); got != "plain error" {
+		t.Fatalf("redactSecret empty secret = %q", got)
+	}
+	if got := redactSecret("", "s3cr3t-val"); got != "" {
+		t.Fatalf("redactSecret empty text = %q", got)
+	}
+}

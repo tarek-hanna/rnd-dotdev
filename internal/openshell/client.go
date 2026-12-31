@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -1094,6 +1095,56 @@ func BuildLayeredImage(ctx context.Context, tag, dockerfileContent string) error
 	return nil
 }
 
+// redactSecret replaces any non-empty occurrence of secret in text with [REDACTED].
+func redactSecret(text, secret string) string {
+	if secret == "" || text == "" {
+		return text
+	}
+	return strings.ReplaceAll(text, secret, "[REDACTED]")
+}
+
+// LogsOptions configures `openshell logs`.
+type LogsOptions struct {
+	Lines  int
+	Tail   bool
+	Since  string
+	Source string
+	Level  string
+}
+
+// Logs streams or prints OpenShell logs for this sandbox to stdout/stderr.
+func (c *Client) Logs(ctx context.Context, opts LogsOptions, stdout, stderr io.Writer) error {
+	bin, err := LookPath()
+	if err != nil {
+		return err
+	}
+	args := []string{"logs"}
+	if opts.Lines > 0 {
+		args = append(args, "-n", strconv.Itoa(opts.Lines))
+	}
+	if opts.Tail {
+		args = append(args, "--tail")
+	}
+	if s := strings.TrimSpace(opts.Since); s != "" {
+		args = append(args, "--since", s)
+	}
+	if s := strings.TrimSpace(opts.Source); s != "" {
+		args = append(args, "--source", s)
+	}
+	if s := strings.TrimSpace(opts.Level); s != "" {
+		args = append(args, "--level", s)
+	}
+	args = append(args, c.cfg.SandboxName)
+	// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
+	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("read logs for sandbox %s: %w", c.cfg.SandboxName, err)
+	}
+	return nil
+}
+
 // SetCredential registers a global credential in OpenShell's gateway provider store
 // and attaches it to this sandbox (never shared with other sandboxes unless they attach it).
 func (c *Client) SetCredential(ctx context.Context, key, value string, allowHosts []string) error {
@@ -1146,10 +1197,10 @@ func (c *Client) setCredentialScoped(ctx context.Context, key, value, workspace 
 		if strings.Contains(lower, "already exists") || strings.Contains(lower, "conflict") {
 			updMsg, updErr := runCmd("provider", "update", pName, "--credential", key)
 			if updErr != nil {
-				return fmt.Errorf("update openshell provider %s for %s: %w: %s", pName, key, updErr, updMsg)
+				return fmt.Errorf("update openshell provider %s for %s: %w: %s", pName, key, updErr, redactSecret(updMsg, value))
 			}
 		} else {
-			return fmt.Errorf("create openshell provider %s for %s: %w: %s", pName, key, err, msg)
+			return fmt.Errorf("create openshell provider %s for %s: %w: %s", pName, key, err, redactSecret(msg, value))
 		}
 	}
 
