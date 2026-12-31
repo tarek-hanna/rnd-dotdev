@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"strings"
@@ -100,7 +101,11 @@ func newEditorVSCodeCmd() *cobra.Command {
 
 			fmt.Fprintf(cmd.ErrOrStderr(), "Tip: set \"remote.SSH.localServerDownload\": \"always\" in VS Code settings.json so the remote server downloads on your host.\n")
 
-			uri := "vscode-remote://ssh-remote+" + hostAlias + remotePath
+			uri := (&url.URL{
+				Scheme: "vscode-remote",
+				Host:   "ssh-remote+" + hostAlias,
+				Path:   remotePath,
+			}).String()
 			// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
 			launch := exec.CommandContext(ctx, codeBin, "--folder-uri", uri)
 			launch.Stdout = cmd.OutOrStdout()

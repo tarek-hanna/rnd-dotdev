@@ -125,22 +125,90 @@ func stripSSHBlock(content, begin, end string) string {
 	return strings.Join(out, "\n")
 }
 
+func formatSSHIncludePath(p string) string {
+	if strings.ContainsAny(p, " \t\"") {
+		escaped := strings.ReplaceAll(p, `\`, `\\`)
+		escaped = strings.ReplaceAll(escaped, `"`, `\"`)
+		return `"` + escaped + `"`
+	}
+	return p
+}
+
+// unquoteSSHValue removes matching outer double quotes and unescapes \" and \\.
+func unquoteSSHValue(s string) string {
+	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
+		inner := s[1 : len(s)-1]
+		var b strings.Builder
+		b.Grow(len(inner))
+		for i := 0; i < len(inner); i++ {
+			if inner[i] == '\\' && i+1 < len(inner) && (inner[i+1] == '"' || inner[i+1] == '\\') {
+				i++
+			}
+			b.WriteByte(inner[i])
+		}
+		return b.String()
+	}
+	return s
+}
+
+// parseSSHIncludeTarget parses an Include directive line and returns the first
+// path argument (unquoted), handling both quoted paths with spaces and bare paths.
+func parseSSHIncludeTarget(trimmedLine string) (string, bool) {
+	fields := strings.Fields(trimmedLine)
+	if len(fields) < 2 || !strings.EqualFold(fields[0], "Include") {
+		return "", false
+	}
+	rest := strings.TrimSpace(trimmedLine[len(fields[0]):])
+	if rest == "" {
+		return "", false
+	}
+	if rest[0] == '"' {
+		var b strings.Builder
+		for i := 1; i < len(rest); i++ {
+			if rest[i] == '\\' && i+1 < len(rest) && (rest[i+1] == '"' || rest[i+1] == '\\') {
+				b.WriteByte(rest[i+1])
+				i++
+				continue
+			}
+			if rest[i] == '"' {
+				return b.String(), true
+			}
+			b.WriteByte(rest[i])
+		}
+		return unquoteSSHValue(rest), true
+	}
+	return fields[1], true
+}
+
 // EnsureSSHInclude idempotently prepends `Include <managedPath>` at the top of
 // userConfigPath so OpenSSH never scopes it inside a preceding Host block.
-// It returns true when userConfigPath was created or modified.
+// If userConfigPath is a symlink, the symlink target is updated in place so
+// dotfiles-managed symlinks are preserved.
+// It returns true when the config file was created or modified.
 func EnsureSSHInclude(userConfigPath, managedPath string) (bool, error) {
-	includeLine := "Include " + managedPath
+	targetPath := userConfigPath
+	if linfo, err := os.Lstat(userConfigPath); err == nil && linfo.Mode()&os.ModeSymlink != 0 {
+		resolved, evalErr := filepath.EvalSymlinks(userConfigPath)
+		if evalErr != nil {
+			return false, fmt.Errorf("resolve symlink %s: %w", userConfigPath, evalErr)
+		}
+		targetPath = resolved
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, fmt.Errorf("lstat %s: %w", userConfigPath, err)
+	}
+
+	includeLine := "Include " + formatSSHIncludePath(managedPath)
 	var existing string
 	perm := os.FileMode(0o600)
-	if info, err := os.Stat(userConfigPath); err == nil {
+	if info, err := os.Stat(targetPath); err == nil {
 		perm = info.Mode().Perm()
-		data, readErr := os.ReadFile(userConfigPath)
+		data, readErr := os.ReadFile(targetPath)
 		if readErr != nil {
-			return false, fmt.Errorf("read %s: %w", userConfigPath, readErr)
+			return false, fmt.Errorf("read %s: %w", targetPath, readErr)
 		}
 		existing = string(data)
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return false, fmt.Errorf("stat %s: %w", userConfigPath, err)
+		return false, fmt.Errorf("stat %s: %w", targetPath, err)
 	}
 
 	home, _ := os.UserHomeDir()
@@ -150,8 +218,11 @@ func EnsureSSHInclude(userConfigPath, managedPath string) (bool, error) {
 			continue
 		}
 		fields := strings.Fields(trimmed)
-		if len(fields) >= 2 && strings.EqualFold(fields[0], "Include") {
-			target := strings.Trim(fields[1], `"`)
+		// Global Include directives must appear before the first Host or Match block.
+		if len(fields) >= 1 && (strings.EqualFold(fields[0], "Host") || strings.EqualFold(fields[0], "Match")) {
+			break
+		}
+		if target, ok := parseSSHIncludeTarget(trimmed); ok {
 			if target == managedPath {
 				return false, nil
 			}
@@ -161,7 +232,7 @@ func EnsureSSHInclude(userConfigPath, managedPath string) (bool, error) {
 		}
 	}
 
-	dir := filepath.Dir(userConfigPath)
+	dir := filepath.Dir(targetPath)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return false, fmt.Errorf("create SSH config directory %s: %w", dir, err)
 	}
@@ -172,7 +243,7 @@ func EnsureSSHInclude(userConfigPath, managedPath string) (bool, error) {
 	} else {
 		updated = includeLine + "\n\n" + existing
 	}
-	if err := writeFileAtomic(userConfigPath, []byte(updated), perm); err != nil {
+	if err := writeFileAtomic(targetPath, []byte(updated), perm); err != nil {
 		return false, err
 	}
 	return true, nil
