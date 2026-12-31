@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"dotdev/internal/config"
 )
 
 func TestDefaultConfig(t *testing.T) {
@@ -394,5 +396,14 @@ func TestWorkspaceConfigDirAndForWorkspace(t *testing.T) {
 	polPath, err := ws.ActivePolicyPath()
 	if err != nil || !strings.HasSuffix(polPath, filepath.Join("workspaces", "work-a", "policy.yaml")) {
 		t.Fatalf("ActivePolicyPath = (%q, %v)", polPath, err)
+	}
+}
+
+func TestStarterTemplateMatchesDefaultBinaries(t *testing.T) {
+	tmpl := config.StarterConfigYAML("test")
+	for _, bin := range DefaultBinaries() {
+		if !strings.Contains(tmpl, bin) {
+			t.Fatalf("StarterConfigYAML is missing default binary %q:\n%s", bin, tmpl)
+		}
 	}
 }

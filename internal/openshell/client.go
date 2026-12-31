@@ -754,6 +754,23 @@ func (c *Client) ProvisionAgentCLIs(ctx context.Context) error {
 	return nil
 }
 
+// LintPolicy validates policyPath offline using `openshell policy lint`.
+func (c *Client) LintPolicy(ctx context.Context, policyPath string) error {
+	bin, err := LookPath()
+	if err != nil {
+		return err
+	}
+	// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
+	cmd := exec.CommandContext(ctx, bin, "policy", "lint", policyPath)
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("lint policy %s: %w: %s", policyPath, err, strings.TrimSpace(out.String()))
+	}
+	return nil
+}
+
 // ApplyPolicy pushes the current policy.yaml to the live OpenShell sandbox.
 func (c *Client) ApplyPolicy(ctx context.Context) error {
 	bin, err := LookPath()

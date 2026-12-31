@@ -505,12 +505,25 @@ func (c *Config) DriverConfigJSON() (string, error) {
 	return string(raw), nil
 }
 
+// DefaultBinaries returns the strict list of executables permitted to make
+// outbound HTTPS calls in the default OpenShell policy.
+func DefaultBinaries() []string {
+	homeDir := "/home/" + DefaultAgentUser
+	return []string{
+		"/usr/bin/curl",
+		"/usr/bin/git",
+		"/usr/bin/gh",
+		homeDir + "/.opencode/bin/opencode",
+		homeDir + "/.local/bin/agy",
+		homeDir + "/.local/bin/copilot",
+	}
+}
+
 // GeneratePolicyYAML returns the declarative OpenShell sandbox policy YAML
 // matching OpenShell v0.1.x's authored policy schema (`filesystem_policy`,
 // `landlock`, `process`, `network_policies`). Never contains raw secrets.
 func GeneratePolicyYAML(c *Config) string {
-	user := DefaultAgentUser
-	homeDir := "/home/" + user
+	homeDir := "/home/" + DefaultAgentUser
 
 	hosts := c.EffectiveAllowHosts()
 	endpoints := make([]map[string]any, 0, len(hosts))
@@ -526,17 +539,12 @@ func GeneratePolicyYAML(c *Config) string {
 
 	netPolicies := map[string]any{}
 	if len(endpoints) > 0 {
-		bins := []map[string]string{
-			{"path": "/usr/bin/curl"},
-			{"path": "/usr/bin/git"},
-			{"path": "/usr/bin/gh"},
-			{"path": homeDir + "/.opencode/bin/opencode"},
-			{"path": homeDir + "/.local/bin/agy"},
-			{"path": homeDir + "/.local/bin/copilot"},
-		}
-		seenBins := make(map[string]struct{}, len(bins)+len(c.ExtraBinaries))
-		for _, b := range bins {
-			seenBins[b["path"]] = struct{}{}
+		defaults := DefaultBinaries()
+		bins := make([]map[string]string, 0, len(defaults)+len(c.ExtraBinaries))
+		seenBins := make(map[string]struct{}, len(defaults)+len(c.ExtraBinaries))
+		for _, p := range defaults {
+			bins = append(bins, map[string]string{"path": p})
+			seenBins[p] = struct{}{}
 		}
 		for _, raw := range c.ExtraBinaries {
 			p := strings.TrimSpace(raw)

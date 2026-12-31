@@ -112,8 +112,13 @@ func newConfigSetCmd() *cobra.Command {
 							fmt.Fprintf(cmd.OutOrStdout(), "Skipped workspace %q: %v\n", e.Name, wsErr)
 							continue
 						}
-						if _, writeErr := openshell.WriteWorkspacePolicy(ws.WSCfg); writeErr != nil {
+						policyPath, writeErr := openshell.WriteWorkspacePolicy(ws.WSCfg)
+						if writeErr != nil {
 							fmt.Fprintf(cmd.OutOrStdout(), "Skipped workspace %q: %v\n", ws.Name, writeErr)
+							continue
+						}
+						if lintErr := ws.Client.LintPolicy(cmd.Context(), policyPath); lintErr != nil {
+							fmt.Fprintf(cmd.OutOrStdout(), "Skipped live policy update for workspace %q: %v\n", ws.Name, lintErr)
 							continue
 						}
 						st, inspectErr := ws.Client.InspectSandbox(cmd.Context(), ws.WSCfg.SandboxName)
