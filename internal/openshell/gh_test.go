@@ -14,7 +14,7 @@ func TestValidateSigningAlias(t *testing.T) {
 			t.Errorf("ValidateSigningAlias(%q) unexpected error: %v", ok, err)
 		}
 	}
-	for _, bad := range []string{"", "   ", "-flag", "../escape", "a/b", `a\b`, "key name", "a..b"} {
+	for _, bad := range []string{"", "   ", "-flag", "../escape", "a/b", `a\b`, "key name", "a..b", "allowed_signers"} {
 		if err := ValidateSigningAlias(bad); err == nil {
 			t.Errorf("ValidateSigningAlias(%q) expected error, got nil", bad)
 		}
