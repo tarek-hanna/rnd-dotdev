@@ -34,6 +34,19 @@ openshell-clean:
 test *ARGS:
     go test {{ARGS}} ./...
 
+# Run Go unit tests with race detector and generate coverage profile
+cover:
+    go test -race -covermode=atomic -coverprofile=coverage.out ./...
+    go tool cover -func=coverage.out
+
+# Generate HTML coverage report from coverage.out
+cover-html: cover
+    go tool cover -html=coverage.out -o coverage.html
+
+# Enforce coverage thresholds via go-test-coverage (if installed)
+cover-check: cover
+    @if command -v go-test-coverage >/dev/null 2>&1; then go-test-coverage --config=.testcoverage.yml; else echo "go-test-coverage not installed; skipping"; fi
+
 # Run static checks (go vet and golangci-lint if installed)
 lint:
     go vet ./...

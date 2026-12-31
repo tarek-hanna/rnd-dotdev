@@ -1,3 +1,5 @@
 .dotdev.lock
 .env
 /dotdev
+coverage.out
+coverage.html

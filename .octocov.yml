@@ -1,0 +1,32 @@
+# Configuration for k1LoW/octocov (via octocov-action v1.5.2)
+# https://github.com/k1LoW/octocov
+
+coverage:
+  paths:
+    - coverage.out
+  # Intentionally omit `acceptable` so .testcoverage.yml (go-test-coverage)
+  # remains the single source of truth for pass/fail thresholds.
+  # acceptable: 60%
+
+codeToTestRatio:
+  code:
+    - '**/*.go'
+    - '!**/*_test.go'
+  test:
+    - '**/*_test.go'
+
+testExecutionTime:
+  if: true
+
+diff:
+  datastores:
+    - artifact://${GITHUB_REPOSITORY}
+
+comment:
+  if: is_pull_request
+  hideFooterLink: false
+
+report:
+  if: is_default_branch
+  datastores:
+    - artifact://${GITHUB_REPOSITORY}
