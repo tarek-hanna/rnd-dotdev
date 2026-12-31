@@ -137,8 +137,8 @@ func newConfigAddHostCmd() *cobra.Command {
 				return err
 			}
 			if !added {
-				fmt.Fprintf(cmd.OutOrStdout(), "Host %s is already in allow_hosts.\n", host)
-				return nil
+				fmt.Fprintf(cmd.OutOrStdout(), "Host %s is already in allow_hosts; ensuring live policies are up to date.\n", host)
+				return applyPolicyToTrackedWorkspaces(cmd.Context(), cmd.OutOrStdout())
 			}
 			if err := openshell.WriteBootstrapFiles(cfg); err != nil {
 				return err
@@ -164,8 +164,8 @@ func newConfigRemoveHostCmd() *cobra.Command {
 				return err
 			}
 			if !removed {
-				fmt.Fprintf(cmd.OutOrStdout(), "Host %s was not present in allow_hosts.\n", host)
-				return nil
+				fmt.Fprintf(cmd.OutOrStdout(), "Host %s was not present in allow_hosts; ensuring live policies are up to date.\n", host)
+				return applyPolicyToTrackedWorkspaces(cmd.Context(), cmd.OutOrStdout())
 			}
 			if err := openshell.WriteBootstrapFiles(cfg); err != nil {
 				return err

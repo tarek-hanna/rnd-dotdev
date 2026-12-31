@@ -190,8 +190,12 @@ func newStopCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			if allFlag {
-				if strings.TrimSpace(nameFlag) != "" {
-					return fmt.Errorf("cannot combine --all with --workspace")
+				if cmd.Flags().Changed("workspace") {
+					return &exitError{code: 2, err: fmt.Errorf("cannot combine --all with --workspace")}
+				}
+				globCfg, err := openshell.LoadConfig()
+				if err != nil {
+					return fmt.Errorf("load global config: %w", err)
 				}
 				reg, err := state.Load()
 				if err != nil {
@@ -204,31 +208,27 @@ func newStopCmd() *cobra.Command {
 				}
 				var errs []error
 				for _, e := range entries {
-					ws, wsErr := resolveWorkspace(e.Name)
-					if wsErr != nil {
-						fmt.Fprintf(cmd.OutOrStdout(), "Skipped workspace %q: %v\n", e.Name, wsErr)
-						errs = append(errs, fmt.Errorf("workspace %q: %w", e.Name, wsErr))
-						continue
-					}
-					st, inspectErr := ws.Client.InspectSandbox(ctx, ws.WSCfg.SandboxName)
+					wsCfg := globCfg.ForWorkspace(e.Name, e.Image, nil, false, nil)
+					client := openshell.NewClient(wsCfg)
+					st, inspectErr := client.InspectSandbox(ctx, wsCfg.SandboxName)
 					if inspectErr != nil {
-						fmt.Fprintf(cmd.OutOrStdout(), "Skipped workspace %q: %v\n", ws.Name, inspectErr)
-						errs = append(errs, fmt.Errorf("inspect workspace %q: %w", ws.Name, inspectErr))
+						fmt.Fprintf(cmd.OutOrStdout(), "Skipped workspace %q: %v\n", e.Name, inspectErr)
+						errs = append(errs, fmt.Errorf("inspect workspace %q: %w", e.Name, inspectErr))
 						continue
 					}
 					if !st.Exists || !isSandboxRunning(st.Status) {
-						fmt.Fprintf(cmd.OutOrStdout(), "Skipped workspace %q (sandbox status: %s).\n", ws.Name, st.Status)
+						fmt.Fprintf(cmd.OutOrStdout(), "Skipped workspace %q (sandbox status: %s).\n", e.Name, st.Status)
 						continue
 					}
-					if err := ws.Client.StopSandbox(ctx); err != nil {
-						errs = append(errs, fmt.Errorf("stop workspace %q: %w", ws.Name, err))
+					if err := client.StopSandbox(ctx); err != nil {
+						errs = append(errs, fmt.Errorf("stop workspace %q: %w", e.Name, err))
 						continue
 					}
-					if entry, ok := reg.Get(ws.Name); ok {
+					if entry, ok := reg.Get(e.Name); ok {
 						entry.Status = state.StatusStopped
 						_ = reg.Upsert(*entry)
 					}
-					fmt.Fprintf(cmd.OutOrStdout(), "Stopped workspace %q (%s).\n", ws.Name, ws.WSCfg.SandboxName)
+					fmt.Fprintf(cmd.OutOrStdout(), "Stopped workspace %q (%s).\n", e.Name, wsCfg.SandboxName)
 				}
 				_ = reg.Save()
 				if len(errs) > 0 {
