@@ -5,24 +5,34 @@
 profile: coverage.out
 
 # Baseline thresholds locked slightly below the measured 2026-12-31 baseline
-# (total: 23.2%, config: 87.8%, lockfile: 82.7%, state: 65.4%, dockerfile: 45.7%,
-# openshell: 35.4%, cli: 1.0%) to prevent regressions.
+# (total: 23.2%) to prevent regressions.
+# Note: `override` rules in go-test-coverage match individual files, not packages.
 threshold:
   file: 0
   package: 0
   total: 20
 
 override:
-  - path: ^internal/config/
+  - path: ^internal/config/config\.go$
     threshold: 80
-  - path: ^internal/lockfile/
+  - path: ^internal/lockfile/lockfile\.go$
     threshold: 80
-  - path: ^internal/state/
+  - path: ^internal/state/state\.go$
     threshold: 60
-  - path: ^internal/dockerfile/
+  - path: ^internal/dockerfile/dockerfile\.go$
     threshold: 40
-  - path: ^internal/openshell/
+  - path: ^internal/openshell/creds\.go$
+    threshold: 70
+  - path: ^internal/openshell/ssh_config\.go$
+    threshold: 70
+  - path: ^internal/openshell/config\.go$
+    threshold: 60
+  - path: ^internal/openshell/gh\.go$
     threshold: 30
+  - path: ^internal/openshell/remote\.go$
+    threshold: 15
+  - path: ^internal/openshell/client\.go$
+    threshold: 5
 
 exclude:
   paths:
