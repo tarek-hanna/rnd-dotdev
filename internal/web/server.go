@@ -12,6 +12,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"dotdev/internal/agent"
 )
 
 const (
@@ -27,6 +29,7 @@ type sessionContextKey struct{}
 // Options configures a Mission Control HTTP Server instance.
 type Options struct {
 	Service          Service
+	AgentManager     *agent.Manager
 	Auth             *AuthManager
 	SessionsPath     string
 	ReadOnly         bool
@@ -42,6 +45,7 @@ type Options struct {
 // Server implements the Mission Control REST + SSE + SPA HTTP server.
 type Server struct {
 	svc              Service
+	agents           *agent.Manager
 	auth             *AuthManager
 	readOnly         bool
 	remoteURL        string
@@ -60,6 +64,12 @@ func NewServer(opts Options) (*Server, error) {
 	svc := opts.Service
 	if svc == nil {
 		svc = NewDefaultService()
+	}
+	agents := opts.AgentManager
+	if agents == nil {
+		if mgr, err := agent.NewManager(agent.ManagerOptions{}); err == nil {
+			agents = mgr
+		}
 	}
 	auth := opts.Auth
 	if auth == nil {
@@ -99,6 +109,7 @@ func NewServer(opts Options) (*Server, error) {
 
 	s := &Server{
 		svc:              svc,
+		agents:           agents,
 		auth:             auth,
 		readOnly:         opts.ReadOnly,
 		remoteURL:        strings.TrimRight(strings.TrimSpace(opts.RemoteURL), "/"),
@@ -143,6 +154,22 @@ func NewServer(opts Options) (*Server, error) {
 	// Logs SSE route.
 	mux.HandleFunc("GET /api/logs/stream", s.handleLogsStream)
 
+	// ACP Agent control plane routes.
+	mux.HandleFunc("GET /api/agents/sessions", s.handleListAgentSessions)
+	mux.HandleFunc("GET /api/agents/metrics", s.handleGetAgentMetrics)
+	mux.HandleFunc("GET /api/agents/stream", s.handleAgentFleetStream)
+	mux.HandleFunc("GET /api/workspaces/{name}/agents/sessions", s.handleListWorkspaceAgentSessions)
+	mux.HandleFunc("POST /api/workspaces/{name}/agents/sessions", s.handleLaunchAgentSession)
+	mux.HandleFunc("GET /api/workspaces/{name}/agents/sessions/{id}", s.handleGetAgentSession)
+	mux.HandleFunc("GET /api/workspaces/{name}/agents/sessions/{id}/stream", s.handleAgentSessionStream)
+	mux.HandleFunc("POST /api/workspaces/{name}/agents/sessions/{id}/prompt", s.handlePromptAgentSession)
+	mux.HandleFunc("POST /api/workspaces/{name}/agents/sessions/{id}/permissions/{reqId}", s.handleResolveAgentPermission)
+	mux.HandleFunc("POST /api/workspaces/{name}/agents/sessions/{id}/elicitations/{reqId}", s.handleResolveAgentElicitation)
+	mux.HandleFunc("POST /api/workspaces/{name}/agents/sessions/{id}/cancel", s.handleCancelAgentTurn)
+	mux.HandleFunc("PATCH /api/workspaces/{name}/agents/sessions/{id}/config", s.handleUpdateAgentConfig)
+	mux.HandleFunc("GET /api/workspaces/{name}/agents/sessions/{id}/diff", s.handleGetAgentDiff)
+	mux.HandleFunc("DELETE /api/workspaces/{name}/agents/sessions/{id}", s.handleDeleteAgentSession)
+
 	// Profile routes.
 	mux.HandleFunc("GET /api/profile", s.handleGetProfile)
 	mux.HandleFunc("PUT /api/profile/git", s.handleUpdateGitIdentity)
@@ -174,6 +201,13 @@ func (s *Server) Handler() http.Handler {
 // initial terminal pairing QR and short code).
 func (s *Server) Auth() *AuthManager {
 	return s.auth
+}
+
+// Close cleanly terminates all live ACP agent subprocesses managed by the server.
+func (s *Server) Close() {
+	if s != nil && s.agents != nil {
+		s.agents.CloseAll()
+	}
 }
 
 func (s *Server) withMiddleware(next http.Handler) http.Handler {
@@ -365,12 +399,14 @@ func writeJSONError(w http.ResponseWriter, status int, msg string) {
 
 func writeServiceError(w http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, ErrInvalidInput):
+	case errors.Is(err, ErrInvalidInput), errors.Is(err, agent.ErrInvalidInput):
 		writeJSONError(w, http.StatusBadRequest, err.Error())
-	case errors.Is(err, ErrNotFound):
+	case errors.Is(err, ErrNotFound), errors.Is(err, agent.ErrNotFound):
 		writeJSONError(w, http.StatusNotFound, err.Error())
-	case errors.Is(err, ErrConflict):
+	case errors.Is(err, ErrConflict), errors.Is(err, agent.ErrConflict):
 		writeJSONError(w, http.StatusConflict, err.Error())
+	case errors.Is(err, agent.ErrLimitReached):
+		writeJSONError(w, http.StatusTooManyRequests, err.Error())
 	default:
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 	}

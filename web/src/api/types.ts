@@ -213,3 +213,220 @@ export interface UpdateSettingsRequest {
   image?: string;
   allowRegistries?: boolean;
 }
+
+// ACP Agent Control Plane
+
+export type AgentKind = "opencode" | "agy" | "copilot";
+
+export type AgentSessionStatus =
+  | "starting"
+  | "idle"
+  | "working"
+  | "waiting_approval"
+  | "waiting_input"
+  | "failed"
+  | "archived";
+
+export interface AgentSessionMetrics {
+  turns: number;
+  inputTokens: number;
+  outputTokens: number;
+  cachedReadTokens: number;
+  reasoningTokens: number;
+  contextUsed: number;
+  contextLimit: number;
+  costUsd: number;
+  costReported: boolean;
+  durationMs: number;
+  toolCalls: number;
+  toolErrors: number;
+  toolCounts?: Record<string, number>;
+}
+
+export interface AgentSessionSummary {
+  id: string;
+  workspace: string;
+  agent: AgentKind;
+  nativeSessionId?: string;
+  title: string;
+  workdir: string;
+  model?: string;
+  mode?: string;
+  status: AgentSessionStatus;
+  supportsSteering: boolean;
+  pendingApprovals: number;
+  pendingElicitations: number;
+  metrics: AgentSessionMetrics;
+  createdAt: string;
+  updatedAt: string;
+  archivedAt?: string;
+  lastError?: string;
+  needsLogin?: boolean;
+  loginCommand?: string;
+}
+
+export interface NormalizedAgentEvent {
+  seq: number;
+  type: string;
+  timestamp: string;
+  turnId?: string;
+  data: Record<string, unknown>;
+}
+
+export interface PermissionOption {
+  id: string;
+  label: string;
+  kind?: string;
+}
+
+export interface PendingPermission {
+  requestId: string;
+  turnId?: string;
+  toolCallId?: string;
+  kind?: string;
+  readOnly?: boolean;
+  summary: string;
+  command?: string;
+  diff?: string;
+  options?: PermissionOption[];
+}
+
+export interface PendingElicitation {
+  requestId: string;
+  turnId?: string;
+  message: string;
+  schema?: Record<string, unknown>;
+}
+
+export interface ConfigOptionChoice {
+  value: string;
+  label?: string;
+  name?: string;
+  description?: string;
+}
+
+export interface ConfigOption {
+  id: string;
+  name?: string;
+  label?: string;
+  category?: string;
+  description?: string;
+  currentValue?: string;
+  value?: string;
+  options?: ConfigOptionChoice[];
+}
+
+export interface AgentSessionDetail extends Omit<AgentSessionSummary, "pendingElicitations"> {
+  events: NormalizedAgentEvent[];
+  pendingPermissions: PendingPermission[];
+  pendingElicitations: PendingElicitation[];
+  configOptions: ConfigOption[];
+  resumeCommand?: string;
+}
+
+export interface AgentSessionsResponse {
+  sessions: AgentSessionSummary[];
+  pendingAttentionCount: number;
+}
+
+export interface MetricsBucket {
+  sessions: number;
+  turns: number;
+  inputTokens: number;
+  outputTokens: number;
+  cachedReadTokens: number;
+  reasoningTokens: number;
+  costUsd: number;
+  costReported: boolean;
+  durationMs: number;
+  toolCalls: number;
+  toolErrors: number;
+}
+
+export interface AgentMetricsSummary {
+  days: number;
+  totalSessions: number;
+  totalTurns: number;
+  inputTokens: number;
+  outputTokens: number;
+  cachedReadTokens: number;
+  reasoningTokens: number;
+  costUsd: number;
+  costReported: boolean;
+  durationMs: number;
+  toolCalls: number;
+  toolErrors: number;
+  byAgent: Record<string, MetricsBucket>;
+  byWorkspace: Record<string, MetricsBucket>;
+}
+
+export interface AgentFleetEvent {
+  type: string;
+  timestamp?: string;
+  workspace?: string;
+  sessionId?: string;
+  status?: AgentSessionStatus;
+  session?: AgentSessionSummary;
+  pendingAttentionCount: number;
+}
+
+export interface ListAgentSessionsParams {
+  workspace?: string;
+  agent?: AgentKind | "";
+  status?: AgentSessionStatus | "";
+  archived?: boolean;
+}
+
+export interface GetAgentMetricsParams {
+  workspace?: string;
+  agent?: AgentKind | "";
+  days?: number | "all";
+}
+
+export interface CreateAgentSessionRequest {
+  agent: AgentKind;
+  title?: string;
+  workdir?: string;
+  prompt?: string;
+  autoApprove?: boolean;
+  resumeNativeId?: string;
+}
+
+export interface AgentPromptRequest {
+  prompt: string;
+  steer?: boolean;
+}
+
+export interface AgentPromptResponse {
+  status: string;
+  turnId?: string;
+}
+
+export type AgentPermissionDecision = "allow_once" | "allow_session" | "deny";
+
+export interface AgentPermissionRequest {
+  optionId?: string;
+  decision?: AgentPermissionDecision;
+}
+
+export type AgentElicitationAction = "accept" | "decline" | "cancel";
+
+export interface AgentElicitationRequest {
+  action: AgentElicitationAction;
+  content?: Record<string, unknown>;
+}
+
+export interface AgentConfigUpdateRequest {
+  configId: string;
+  value: string;
+}
+
+export interface AgentSessionDiffResponse {
+  workdir: string;
+  status: string;
+  diff: string;
+  truncated: boolean;
+  filesChanged: number;
+  linesAdded: number;
+  linesRemoved: number;
+}

@@ -12,10 +12,13 @@ All host state files are stored with `0700` directories and `0600` atomic file w
 | `/opt/homebrew/var/openshell/gateway.toml` | Homebrew's active gateway config read by `openshell-gateway` (must contain `allow_driver_config = true`) |
 | `~/.config/dotdev/openshell/policy.yaml` | Global baseline OpenShell sandbox policy |
 | `~/.config/dotdev/openshell/sessions.json` | Persistent Mission Control HMAC signing key and active paired device sessions |
+| `~/.config/dotdev/openshell/agent-metrics.json` | Idempotent per-turn agent token, context, cost, tool, and diff metrics rollup (no prompts or secrets) |
 | `~/.config/dotdev/openshell/ssh_config` | Managed per-workspace SSH config blocks (`Include`d from `~/.ssh/config`) |
 | `~/.config/dotdev/openshell/gh/` | Global GitHub identity and SSH signing key |
 | `~/.config/dotdev/openshell/workspaces/<name>/policy.yaml` | Effective policy for workspace `<name>` |
 | `~/.config/dotdev/openshell/workspaces/<name>/creds.json` | Non-secret metadata for workspace-scoped credentials |
+| `~/.config/dotdev/openshell/workspaces/<name>/agent-sessions.json` | Non-secret active and archived ACP agent session index for workspace `<name>` |
+| `~/.config/dotdev/openshell/workspaces/<name>/agent-journals/` | Host-side `seq`-numbered ACP event journals (`<id>.jsonl`) for workspace `<name>` |
 | `<workspace>/.dotdev.yml` | Tracked workspace configuration |
 | `<workspace>/.dotdev.lock` | Gitignored local workspace lock file |
 
@@ -99,6 +102,10 @@ creds:
 - The HTTP listener binds strictly to `127.0.0.1:<port>`, while the dashboard origin is isolated on `http://localhost:<port>` (requests to `127.0.0.1` redirect `GET`/`HEAD` to `localhost` and reject API/mutating calls with `403` so `dotdev_session` is never shared with `127.0.0.1:<port>` sandbox forwards).
 - Paired browsers receive an `HttpOnly; Secure; SameSite=Strict` `dotdev_session` cookie (12-hour TTL; modern browsers treat `http://localhost` as a Secure Context).
 - Settings edits made through the dashboard update `~/.config/dotdev/openshell/config.json` and push updated `policy.yaml` live to running workspaces; Git identity updates write to `~/.config/dotdev/openshell/gh/`.
+- ACP agent control plane state is persisted on the host (`0700` directories, `0600` atomic writes) so session history remains readable when workspaces are stopped and cannot be tampered with by sandboxed agents:
+  - `~/.config/dotdev/openshell/workspaces/<name>/agent-sessions.json` stores non-secret active and archived session summaries tagged by agent (`opencode`, `agy`, `copilot`).
+  - `~/.config/dotdev/openshell/workspaces/<name>/agent-journals/<id>.jsonl` stores monotonic `seq`-numbered normalized ACP event journals (deleted on session purge or workspace deletion).
+  - `~/.config/dotdev/openshell/agent-metrics.json` stores an idempotent `<sessionId>:<turnId>` rollup of per-turn token, context window, reported USD cost, duration, tool, and Git diff metrics with zero prompts or secrets.
 - Raw credential values and SSH private keys are never exposed over HTTP.
 
 ## Installer Environment Variables (`install.sh`)
