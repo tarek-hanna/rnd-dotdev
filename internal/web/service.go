@@ -123,12 +123,41 @@ func detectHostEditors() bool {
 // DefaultService implements Service by delegating to internal/openshell,
 // internal/config, internal/state, internal/dockerfile, and internal/lockfile.
 type DefaultService struct {
-	mu sync.Mutex
+	mu       sync.Mutex
+	policyMu sync.Mutex
+	wsOpsMu  sync.Mutex
+	wsOps    map[string]struct{}
 }
 
 // NewDefaultService constructs a DefaultService backed by the local host state.
 func NewDefaultService() *DefaultService {
-	return &DefaultService{}
+	return &DefaultService{
+		wsOps: make(map[string]struct{}),
+	}
+}
+
+func (s *DefaultService) acquireWorkspaceOp(name string) (func(), error) {
+	key := strings.TrimSpace(name)
+	s.wsOpsMu.Lock()
+	defer s.wsOpsMu.Unlock()
+
+	if s.wsOps == nil {
+		s.wsOps = make(map[string]struct{})
+	}
+	if _, busy := s.wsOps[key]; busy {
+		return nil, fmt.Errorf("%w: operation already in progress for workspace %q", ErrConflict, key)
+	}
+	s.wsOps[key] = struct{}{}
+
+	var once sync.Once
+	release := func() {
+		once.Do(func() {
+			s.wsOpsMu.Lock()
+			delete(s.wsOps, key)
+			s.wsOpsMu.Unlock()
+		})
+	}
+	return release, nil
 }
 
 // mutateGlobalConfig serializes read-modify-write updates against global
@@ -355,6 +384,15 @@ func (s *DefaultService) StartWorkspace(ctx context.Context, name string, logOut
 	if logOut == nil {
 		logOut = io.Discard
 	}
+	if err := ValidateWorkspaceName(name); err != nil {
+		return err
+	}
+	release, err := s.acquireWorkspaceOp(name)
+	if err != nil {
+		return err
+	}
+	defer release()
+
 	ws, err := s.resolveWorkspace(name)
 	if err != nil {
 		return err
@@ -414,6 +452,15 @@ func (s *DefaultService) StartWorkspace(ctx context.Context, name string, logOut
 }
 
 func (s *DefaultService) StopWorkspace(ctx context.Context, name string) error {
+	if err := ValidateWorkspaceName(name); err != nil {
+		return err
+	}
+	release, err := s.acquireWorkspaceOp(name)
+	if err != nil {
+		return err
+	}
+	defer release()
+
 	ws, err := s.resolveWorkspace(name)
 	if err != nil {
 		return err
@@ -450,42 +497,60 @@ func (s *DefaultService) StopAllWorkspaces(ctx context.Context) (*StopAllResult,
 	}
 
 	for _, e := range reg.List() {
-		wsCfg := globCfg.ForWorkspace(e.Name, e.Image, nil, false, nil)
-		client := openshell.NewClient(wsCfg)
-		st, inspectErr := client.InspectSandbox(ctx, wsCfg.SandboxName)
-		if inspectErr != nil {
+		release, busyErr := s.acquireWorkspaceOp(e.Name)
+		if busyErr != nil {
 			res.Skipped = append(res.Skipped, e.Name)
-			res.Errors = append(res.Errors, fmt.Sprintf("inspect %s: %v", e.Name, inspectErr))
+			res.Errors = append(res.Errors, fmt.Sprintf("skip %s: operation in progress", e.Name))
 			continue
 		}
-		if !st.Exists || !isSandboxRunning(st.Status) {
-			res.Skipped = append(res.Skipped, e.Name)
-			continue
-		}
-		if stopErr := client.StopSandbox(ctx); stopErr != nil {
-			res.Errors = append(res.Errors, fmt.Sprintf("stop %s: %v", e.Name, stopErr))
-			continue
-		}
-		if fwdErr := s.stopAllWorkspaceForwards(ctx, e.Name); fwdErr != nil {
-			res.Errors = append(res.Errors, fmt.Sprintf("stop forwards %s: %v", e.Name, fwdErr))
-		}
-		wsName := e.Name
-		if stateErr := s.mutateState(func(freshReg *state.Registry) error {
-			if entry, ok := freshReg.Get(wsName); ok {
-				entry.Status = state.StatusStopped
-				return freshReg.Upsert(*entry)
+		func() {
+			defer release()
+			wsCfg := globCfg.ForWorkspace(e.Name, e.Image, nil, false, nil)
+			client := openshell.NewClient(wsCfg)
+			st, inspectErr := client.InspectSandbox(ctx, wsCfg.SandboxName)
+			if inspectErr != nil {
+				res.Skipped = append(res.Skipped, e.Name)
+				res.Errors = append(res.Errors, fmt.Sprintf("inspect %s: %v", e.Name, inspectErr))
+				return
 			}
-			return nil
-		}); stateErr != nil {
-			res.Errors = append(res.Errors, fmt.Sprintf("update state %s: %v", e.Name, stateErr))
-		}
-		res.Stopped = append(res.Stopped, e.Name)
+			if !st.Exists || !isSandboxRunning(st.Status) {
+				res.Skipped = append(res.Skipped, e.Name)
+				return
+			}
+			if stopErr := client.StopSandbox(ctx); stopErr != nil {
+				res.Errors = append(res.Errors, fmt.Sprintf("stop %s: %v", e.Name, stopErr))
+				return
+			}
+			if fwdErr := s.stopAllWorkspaceForwards(ctx, e.Name); fwdErr != nil {
+				res.Errors = append(res.Errors, fmt.Sprintf("stop forwards %s: %v", e.Name, fwdErr))
+			}
+			wsName := e.Name
+			if stateErr := s.mutateState(func(freshReg *state.Registry) error {
+				if entry, ok := freshReg.Get(wsName); ok {
+					entry.Status = state.StatusStopped
+					return freshReg.Upsert(*entry)
+				}
+				return nil
+			}); stateErr != nil {
+				res.Errors = append(res.Errors, fmt.Sprintf("update state %s: %v", e.Name, stateErr))
+			}
+			res.Stopped = append(res.Stopped, e.Name)
+		}()
 	}
 
 	return res, nil
 }
 
 func (s *DefaultService) RestartWorkspace(ctx context.Context, name string) error {
+	if err := ValidateWorkspaceName(name); err != nil {
+		return err
+	}
+	release, err := s.acquireWorkspaceOp(name)
+	if err != nil {
+		return err
+	}
+	defer release()
+
 	ws, err := s.resolveWorkspace(name)
 	if err != nil {
 		return err
@@ -513,6 +578,15 @@ func (s *DefaultService) RebuildWorkspace(ctx context.Context, name string, logO
 	if logOut == nil {
 		logOut = io.Discard
 	}
+	if err := ValidateWorkspaceName(name); err != nil {
+		return err
+	}
+	release, err := s.acquireWorkspaceOp(name)
+	if err != nil {
+		return err
+	}
+	defer release()
+
 	ws, err := s.resolveWorkspace(name)
 	if err != nil {
 		return err
@@ -785,17 +859,20 @@ func (s *DefaultService) UpdateGitIdentity(ctx context.Context, username, email 
 	if err != nil {
 		return nil, err
 	}
+
+	s.mu.Lock()
 	cfg, err := openshell.LoadGHConfig(dir)
+	if err == nil {
+		if u != "" {
+			cfg.Username = u
+		}
+		if e != "" {
+			cfg.Email = e
+		}
+		err = openshell.SaveGHConfig(dir, cfg)
+	}
+	s.mu.Unlock()
 	if err != nil {
-		return nil, err
-	}
-	if u != "" {
-		cfg.Username = u
-	}
-	if e != "" {
-		cfg.Email = e
-	}
-	if err := openshell.SaveGHConfig(dir, cfg); err != nil {
 		return nil, err
 	}
 
@@ -844,6 +921,9 @@ func (s *DefaultService) UpdateSettings(ctx context.Context, req UpdateSettingsR
 	if req.Image == nil && req.AllowRegistries == nil {
 		return nil, fmt.Errorf("%w: image or allowRegistries must be provided", ErrInvalidInput)
 	}
+	s.policyMu.Lock()
+	defer s.policyMu.Unlock()
+
 	var (
 		policyChanged bool
 		resp          *SettingsResponse
@@ -875,6 +955,9 @@ func (s *DefaultService) UpdateSettings(ctx context.Context, req UpdateSettingsR
 }
 
 func (s *DefaultService) AddAllowHost(ctx context.Context, host string) (*SettingsResponse, error) {
+	s.policyMu.Lock()
+	defer s.policyMu.Unlock()
+
 	var resp *SettingsResponse
 	if err := s.mutateGlobalConfig(func(cfg *openshell.Config) error {
 		added, _, err := cfg.AddAllowHost(host)
@@ -896,6 +979,9 @@ func (s *DefaultService) AddAllowHost(ctx context.Context, host string) (*Settin
 }
 
 func (s *DefaultService) RemoveAllowHost(ctx context.Context, host string) (*SettingsResponse, error) {
+	s.policyMu.Lock()
+	defer s.policyMu.Unlock()
+
 	var resp *SettingsResponse
 	if err := s.mutateGlobalConfig(func(cfg *openshell.Config) error {
 		removed, _, err := cfg.RemoveAllowHost(host)

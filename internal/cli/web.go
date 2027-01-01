@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +13,8 @@ import (
 	"os/exec"
 	"os/signal"
 	"runtime"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -79,13 +82,27 @@ code and short code on startup; press Ctrl+C to stop and clean up Tailscale Serv
 				if err != nil {
 					return err
 				}
+				globCfg, _ := openshell.LoadConfig()
+				activeServePorts := tailscaleServeHTTPSPorts(ctx, tsBin)
+				remoteKey := webRemoteKey(boundPort)
 				httpsPort = httpsPortFlag
 				if httpsPort == 0 {
-					globCfg, _ := openshell.LoadConfig()
-					httpsPort = pickWebHTTPSPort(globCfg)
+					httpsPort, err = pickWebHTTPSPort(globCfg, activeServePorts)
+					if err != nil {
+						return err
+					}
+				} else {
+					if err := checkWebHTTPSPortConflict(globCfg, remoteKey, httpsPort, activeServePorts); err != nil {
+						return err
+					}
 				}
 				if err := openshell.TailscaleServeStart(ctx, tsBin, httpsPort, boundPort); err != nil {
 					return err
+				}
+				if httpsPort == 443 {
+					remoteURL = fmt.Sprintf("https://%s", dnsName)
+				} else {
+					remoteURL = fmt.Sprintf("https://%s:%d", dnsName, httpsPort)
 				}
 				defer func() {
 					teardownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -95,11 +112,12 @@ code and short code on startup; press Ctrl+C to stop and clean up Tailscale Serv
 					} else {
 						fmt.Fprintf(cmd.OutOrStdout(), "Stopped tailscale serve on :%d.\n", httpsPort)
 					}
+					if err := unregisterWebRemote(boundPort); err != nil {
+						fmt.Fprintf(cmd.ErrOrStderr(), "Warning: failed to remove web remote mapping %s: %v\n", remoteKey, err)
+					}
 				}()
-				if httpsPort == 443 {
-					remoteURL = fmt.Sprintf("https://%s", dnsName)
-				} else {
-					remoteURL = fmt.Sprintf("https://%s:%d", dnsName, httpsPort)
+				if err := registerWebRemote(boundPort, httpsPort, remoteURL); err != nil {
+					fmt.Fprintf(cmd.ErrOrStderr(), "Warning: failed to persist web remote mapping %s: %v\n", remoteKey, err)
 				}
 			}
 
@@ -193,7 +211,93 @@ func listenLoopbackWeb(explicitPort int) (net.Listener, int, error) {
 	return nil, 0, fmt.Errorf("no free loopback port found between %d and %d; specify --port", defaultWebPortStart, defaultWebPortEnd)
 }
 
-func pickWebHTTPSPort(globCfg *openshell.Config) int {
+func webRemoteKey(boundPort int) string {
+	return fmt.Sprintf("web:%d", boundPort)
+}
+
+func registerWebRemote(boundPort, httpsPort int, remoteURL string) error {
+	cfg, err := openshell.LoadConfig()
+	if err != nil {
+		return err
+	}
+	if cfg.Remotes == nil {
+		cfg.Remotes = make(map[string]openshell.RemoteEntry)
+	}
+	cfg.Remotes[webRemoteKey(boundPort)] = openshell.RemoteEntry{
+		Name:      fmt.Sprintf("web-%d", boundPort),
+		Port:      boundPort,
+		HTTPSPort: httpsPort,
+		URL:       remoteURL,
+		UpdatedAt: time.Now().UTC(),
+	}
+	return cfg.Save()
+}
+
+func unregisterWebRemote(boundPort int) error {
+	cfg, err := openshell.LoadConfig()
+	if err != nil {
+		return err
+	}
+	if cfg.Remotes == nil {
+		return nil
+	}
+	key := webRemoteKey(boundPort)
+	if _, exists := cfg.Remotes[key]; !exists {
+		return nil
+	}
+	delete(cfg.Remotes, key)
+	return cfg.Save()
+}
+
+func tailscaleServeHTTPSPorts(ctx context.Context, tsBin string) map[int]struct{} {
+	if strings.TrimSpace(tsBin) == "" {
+		return nil
+	}
+	queryCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
+	cmd := exec.CommandContext(queryCtx, tsBin, "serve", "status", "--json")
+	out, err := cmd.Output()
+	if err != nil {
+		return nil
+	}
+	return parseTailscaleServeHTTPSPorts(out)
+}
+
+func parseTailscaleServeHTTPSPorts(raw []byte) map[int]struct{} {
+	used := make(map[int]struct{})
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return used
+	}
+	var status struct {
+		TCP map[string]json.RawMessage `json:"TCP"`
+		Web map[string]json.RawMessage `json:"Web"`
+	}
+	if err := json.Unmarshal(raw, &status); err != nil {
+		return used
+	}
+	for portKey := range status.TCP {
+		if p, err := strconv.Atoi(strings.TrimSpace(portKey)); err == nil && p >= 1 && p <= 65535 {
+			used[p] = struct{}{}
+		}
+	}
+	for hostPort := range status.Web {
+		hp := strings.TrimSpace(hostPort)
+		if hp == "" {
+			continue
+		}
+		if _, portStr, err := net.SplitHostPort(hp); err == nil {
+			if p, err := strconv.Atoi(portStr); err == nil && p >= 1 && p <= 65535 {
+				used[p] = struct{}{}
+			}
+		} else if !strings.Contains(hp, ":") {
+			used[443] = struct{}{}
+		}
+	}
+	return used
+}
+
+func pickWebHTTPSPort(globCfg *openshell.Config, activeServePorts map[int]struct{}) (int, error) {
 	used := make(map[int]struct{})
 	if globCfg != nil {
 		for _, r := range globCfg.Remotes {
@@ -202,12 +306,38 @@ func pickWebHTTPSPort(globCfg *openshell.Config) int {
 			}
 		}
 	}
-	for p := 8443; p <= 8543; p++ {
-		if _, taken := used[p]; !taken {
-			return p
+	for p := range activeServePorts {
+		if p > 0 {
+			used[p] = struct{}{}
 		}
 	}
-	return 8443
+	for p := 8443; p <= 8543; p++ {
+		if _, taken := used[p]; !taken {
+			return p, nil
+		}
+	}
+	return 0, fmt.Errorf("no free Tailscale HTTPS port found between 8443 and 8543; specify --https-port")
+}
+
+func checkWebHTTPSPortConflict(globCfg *openshell.Config, selfKey string, httpsPort int, activeServePorts map[int]struct{}) error {
+	var ownedBySelf bool
+	if globCfg != nil {
+		for key, r := range globCfg.Remotes {
+			if key == selfKey {
+				if r.HTTPSPort == httpsPort {
+					ownedBySelf = true
+				}
+				continue
+			}
+			if r.HTTPSPort == httpsPort {
+				return fmt.Errorf("Tailscale HTTPS port %d is already in use by remote %q (pass --https-port <other>)", httpsPort, key)
+			}
+		}
+	}
+	if _, taken := activeServePorts[httpsPort]; taken && !ownedBySelf {
+		return fmt.Errorf("Tailscale HTTPS port %d is already served by an active tailscale serve mapping (pass --https-port <other>)", httpsPort)
+	}
+	return nil
 }
 
 func printWebBanner(out io.Writer, localURL, remoteURL string, readOnly bool, pairing web.PairingCode, termQR string) {

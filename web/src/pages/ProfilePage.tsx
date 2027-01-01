@@ -340,7 +340,8 @@ export function ProfilePage() {
           ) : (
             <div className="mt-4 rounded-xl border border-dashed border-zinc-300 bg-zinc-50 p-4 text-xs text-zinc-500 dark:border-zinc-800 dark:bg-zinc-950/60 dark:text-zinc-400">
               No signing key configured yet. Run{" "}
-              <code className="font-mono">dotdev signing init</code> on your host to generate one.
+              <code className="font-mono">dotdev gh sign create</code> on your host to generate
+              one.
             </div>
           )}
         </section>
