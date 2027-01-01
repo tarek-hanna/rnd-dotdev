@@ -6,12 +6,26 @@ import { type Plugin, defineConfig } from "vite";
 const LEADING_SLASHES_RE = /^\/+/;
 const DIGITS_RE = /^\d+$/;
 
+interface DevMiddlewareRequest {
+  headers?: Record<string, string | string[] | undefined>;
+  method?: string;
+  url?: string;
+}
+
+interface DevMiddlewareResponse {
+  writeHead(statusCode: number, headers: Record<string, string>): void;
+  end(): void;
+}
+
 function enforceLocalhostOrigin(): Plugin {
   return {
     name: "enforce-localhost-origin",
     configureServer(server) {
-      server.middlewares.use((req, res, next) => {
-        const host = req.headers.host ?? "";
+      server.middlewares.use((rawReq, rawRes, next) => {
+        const req = rawReq as DevMiddlewareRequest;
+        const res = rawRes as DevMiddlewareResponse;
+        const rawHost = req.headers?.host;
+        const host = Array.isArray(rawHost) ? (rawHost[0] ?? "") : (rawHost ?? "");
         const isLoopbackIPv4 = host === "127.0.0.1" || host.startsWith("127.0.0.1:");
         if (!isLoopbackIPv4) {
           next();
