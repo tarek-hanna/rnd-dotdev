@@ -24,6 +24,83 @@ type RemoteEntry struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
+// PortMapping represents a loopback-only host-to-sandbox port forward
+// (`127.0.0.1:<HostPort>:<SandboxPort>`).
+type PortMapping struct {
+	HostPort    int `json:"host_port"`
+	SandboxPort int `json:"sandbox_port"`
+}
+
+// String returns the human-readable loopback port mapping.
+func (m PortMapping) String() string {
+	return fmt.Sprintf("127.0.0.1:%d->%d", m.HostPort, m.SandboxPort)
+}
+
+// ForwardEntry tracks an active loopback-only port forward for a workspace.
+type ForwardEntry struct {
+	HostPort    int       `json:"host_port"`
+	SandboxPort int       `json:"sandbox_port"`
+	Source      string    `json:"source"`
+	UpdatedAt   time.Time `json:"updated_at"`
+}
+
+// ParsePortMapping parses a port spec (`<port>` or `<hostPort>:<sandboxPort>`)
+// into a validated loopback-only PortMapping. Non-loopback host prefixes are rejected.
+func ParsePortMapping(raw string) (PortMapping, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return PortMapping{}, fmt.Errorf("port mapping cannot be empty (expected <port> or <host>:<sandbox>)")
+	}
+	parts := strings.Split(s, ":")
+	switch len(parts) {
+	case 1:
+		p, err := parsePortNumber(parts[0])
+		if err != nil {
+			return PortMapping{}, fmt.Errorf("invalid port %q: %w", raw, err)
+		}
+		return PortMapping{HostPort: p, SandboxPort: p}, nil
+	case 2:
+		hp, err := parsePortNumber(parts[0])
+		if err != nil {
+			return PortMapping{}, fmt.Errorf("invalid host port in %q: %w", raw, err)
+		}
+		sp, err := parsePortNumber(parts[1])
+		if err != nil {
+			return PortMapping{}, fmt.Errorf("invalid sandbox port in %q: %w", raw, err)
+		}
+		return PortMapping{HostPort: hp, SandboxPort: sp}, nil
+	default:
+		return PortMapping{}, fmt.Errorf("invalid port mapping %q: expected <port> or <host>:<sandbox> (bound strictly to 127.0.0.1)", raw)
+	}
+}
+
+// ParsePortMappings parses multiple port specs and rejects duplicate host ports.
+func ParsePortMappings(raws []string) ([]PortMapping, error) {
+	out := make([]PortMapping, 0, len(raws))
+	seen := make(map[int]string, len(raws))
+	for _, raw := range raws {
+		m, err := ParsePortMapping(raw)
+		if err != nil {
+			return nil, err
+		}
+		if prev, exists := seen[m.HostPort]; exists {
+			return nil, fmt.Errorf("duplicate host port %d in port mappings (%q and %q)", m.HostPort, prev, raw)
+		}
+		seen[m.HostPort] = strings.TrimSpace(raw)
+		out = append(out, m)
+	}
+	return out, nil
+}
+
+func parsePortNumber(raw string) (int, error) {
+	s := strings.TrimSpace(raw)
+	p, err := strconv.Atoi(s)
+	if err != nil || p < 1 || p > 65535 {
+		return 0, fmt.Errorf("must be an integer between 1 and 65535")
+	}
+	return p, nil
+}
+
 // RemotePreset defines the default sandbox/loopback port and Tailscale HTTPS port for a known agent.
 type RemotePreset struct {
 	Port      int
@@ -130,11 +207,20 @@ func TailscaleDNSName(ctx context.Context, tsBin string) (string, error) {
 // StartForward starts a background loopback-only forward (`127.0.0.1:<port>`) to the sandbox.
 // If a stale forward already occupies the port, it stops the stale forward and retries once.
 func (c *Client) StartForward(ctx context.Context, port int) error {
+	return c.StartForwardMapping(ctx, PortMapping{HostPort: port, SandboxPort: port})
+}
+
+// StartForwardMapping starts a background loopback-only forward (`127.0.0.1:<hostPort>` -> `<sandboxPort>`)
+// to the sandbox. If a stale forward already occupies the host port, it stops the stale forward and retries once.
+func (c *Client) StartForwardMapping(ctx context.Context, m PortMapping) error {
 	bin, err := LookPath()
 	if err != nil {
 		return err
 	}
-	spec := fmt.Sprintf("127.0.0.1:%d", port)
+	spec := fmt.Sprintf("127.0.0.1:%d", m.HostPort)
+	if m.HostPort != m.SandboxPort {
+		spec = fmt.Sprintf("127.0.0.1:%d:%d", m.HostPort, m.SandboxPort)
+	}
 	// Redirect output to a temp file instead of a bytes.Buffer pipe because
 	// `openshell forward start -d` spawns a background daemon that may inherit
 	// stdout/stderr FDs, which would cause exec.Cmd.Run() to block forever on pipe EOF.
@@ -162,7 +248,7 @@ func (c *Client) StartForward(ctx context.Context, port int) error {
 	}
 	lower := strings.ToLower(msg)
 	if strings.Contains(lower, "already") || strings.Contains(lower, "in use") {
-		_ = c.StopForward(ctx, port)
+		_ = c.StopForward(ctx, m.HostPort)
 		if retryMsg, retryErr := runStart(); retryErr == nil {
 			return nil
 		} else {

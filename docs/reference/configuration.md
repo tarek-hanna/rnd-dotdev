@@ -41,6 +41,9 @@ network:
     # - /home/agent/.local/bin/uv
     # - /home/agent/.local/go/bin/go
     # - /home/agent/.dotnet/dotnet
+  ports: []
+    # - "4200"
+    # - "6060:3000"
 
 creds:
   global: []
@@ -58,6 +61,7 @@ creds:
 | `network.allow_registries` | `false` | Adds standard package registry domains (`pypi.org`, `files.pythonhosted.org`, `proxy.golang.org`, `sum.golang.org`). `registry.npmjs.org` is always included in `defaultAllowHosts` because `opencode.ai/v2/install` fetches from it. |
 | `network.allow_hosts` | `[]` | Additional HTTPS (443) hosts merged with global baseline |
 | `network.binaries` | `[]` | Additional executables permitted to make outbound HTTPS calls |
+| `network.ports` | `[]` | Loopback-only (`127.0.0.1`) port forwards (`<port>` or `<host>:<sandbox>`). Started automatically on `dotdev start` / `dotdev rebuild` (fails if a port cannot be bound) and stopped on `stop` / `delete` |
 | `creds.global` | `[]` | Global provider names to attach (empty attaches all registered global providers) |
 | `creds.workspace` | `[]` | Workspace-scoped provider names to attach |
 

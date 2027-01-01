@@ -83,9 +83,10 @@ type Config struct {
 	AllowHosts      []string               `json:"allow_hosts"`
 	AllowRegistries bool                   `json:"allow_registries"`
 	ExtraBinaries   []string               `json:"extra_binaries,omitempty"`
-	Creds           map[string]CredMeta    `json:"creds,omitempty"`
-	Remotes         map[string]RemoteEntry `json:"remotes,omitempty"`
-	UpdatedAt       time.Time              `json:"updated_at"`
+	Creds           map[string]CredMeta     `json:"creds,omitempty"`
+	Remotes         map[string]RemoteEntry  `json:"remotes,omitempty"`
+	Forwards        map[string]ForwardEntry `json:"forwards,omitempty"`
+	UpdatedAt       time.Time               `json:"updated_at"`
 }
 
 // SandboxNameFor returns the OpenShell sandbox name for a workspace.
