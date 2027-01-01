@@ -73,6 +73,7 @@ cover-check: cover-go
 
 # Build the frontend bundle into internal/web/dist
 build-js:
+    @if [ ! -d web/node_modules ]; then just setup-js; fi
     cd web && bun run build
 
 # Build the dotdev Go binary with version metadata
@@ -121,7 +122,12 @@ trivy *ARGS:
 # Run all security scans (Semgrep + Trivy)
 security: semgrep trivy
 
-# Build and install dotdev into INSTALL_DIR (default: ~/.local/bin)
+# Build and install Go-only dotdev binary into INSTALL_DIR (uses committed placeholder UI)
+install-go: build-go
+    install -d "{{install_dir}}"
+    install -m 755 dotdev "{{install_dir}}/dotdev"
+
+# Build and install dotdev (with embedded web UI) into INSTALL_DIR (default: ~/.local/bin)
 install: build
     install -d "{{install_dir}}"
     install -m 755 dotdev "{{install_dir}}/dotdev"
