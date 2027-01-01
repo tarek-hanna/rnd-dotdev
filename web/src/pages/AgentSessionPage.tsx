@@ -1260,7 +1260,10 @@ export function AgentSessionPage({ workspaceName, sessionId }: AgentSessionPageP
   const hasPendingDock =
     detail.pendingPermissions.length > 0 || detail.pendingElicitations.length > 0;
   const resumeCommand =
-    detail.resumeCommand || `dotdev agent ${detail.agent} -w ${detail.workspace}`;
+    detail.resumeCommand ||
+    (detail.workspace
+      ? `dotdev agent -w ${detail.workspace} ${detail.agent}`
+      : `dotdev agent ${detail.agent}`);
   const toolCountEntries = Object.entries(detail.metrics.toolCounts ?? {}).sort(
     ([, a], [, b]) => b - a,
   );

@@ -140,6 +140,29 @@ func (m *Manager) discoverAgentSessions(ctx context.Context, workspace string, k
 	agentCtx, cancel := context.WithTimeout(ctx, DefaultDiscoverTimeout)
 	defer cancel()
 
+	discoverID := m.nextSubID.Add(1)
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return nil, fmt.Errorf("%w: agent manager is closed", ErrConflict)
+	}
+	if err := m.reserveSpawnSlotLocked(workspace); err != nil {
+		m.mu.Unlock()
+		return nil, err
+	}
+	m.discoverCancels[discoverID] = discoverCancelEntry{
+		workspace: workspace,
+		cancel:    cancel,
+	}
+	m.mu.Unlock()
+
+	defer func() {
+		m.mu.Lock()
+		delete(m.discoverCancels, discoverID)
+		m.releaseSpawnSlotLocked(workspace)
+		m.mu.Unlock()
+	}()
+
 	proc, err := m.spawner.Spawn(agentCtx, workspace, "/workspace", drv.Command(false))
 	if err != nil {
 		return nil, fmt.Errorf("spawn %s: %w", kind, err)

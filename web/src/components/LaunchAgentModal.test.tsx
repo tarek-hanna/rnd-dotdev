@@ -57,7 +57,11 @@ describe("LaunchAgentModal", () => {
     const autoApproveCheckbox = screen.getByRole("checkbox") as HTMLInputElement;
     const agyButton = screen.getByRole("button", { name: /agy/i });
 
+    expect(workdirInput.value).toBe("/workspace/projects");
+    expect(workdirInput.placeholder).toBe("/workspace/projects");
+
     fireEvent.change(workspaceSelect, { target: { value: "web-app" } });
+    expect(workdirInput.value).toBe("/workspace/projects");
     fireEvent.click(agyButton);
     fireEvent.change(titleInput, { target: { value: "Fix flaky integration test" } });
     fireEvent.change(workdirInput, { target: { value: "/workspace/projects/web-app/subpkg" } });
@@ -93,7 +97,7 @@ describe("LaunchAgentModal", () => {
     expect(reopenedWorkspace.value).toBe("api-service");
     expect(reopenedOpenCode).toHaveAttribute("aria-pressed", "true");
     expect(reopenedTitle.value).toBe("");
-    expect(reopenedWorkdir.value).toBe("/workspace/projects/api-service");
+    expect(reopenedWorkdir.value).toBe("/workspace/projects");
     expect(reopenedPrompt.value).toBe("");
     expect(reopenedCheckbox.checked).toBe(false);
   });
@@ -111,7 +115,7 @@ describe("LaunchAgentModal", () => {
 
     expect((screen.getByLabelText("Workspace") as HTMLSelectElement).value).toBe("api-service");
     expect((screen.getByLabelText("Working Directory") as HTMLInputElement).value).toBe(
-      "/workspace/projects/api-service",
+      "/workspace/projects",
     );
     expect(titleInput.value).toBe("Draft before load");
     expect(promptInput.value).toBe("Keep this prompt intact");
