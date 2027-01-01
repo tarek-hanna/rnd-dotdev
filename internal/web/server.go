@@ -28,6 +28,7 @@ type sessionContextKey struct{}
 type Options struct {
 	Service          Service
 	Auth             *AuthManager
+	SessionsPath     string
 	ReadOnly         bool
 	RemoteURL        string
 	LocalURL         string
@@ -63,7 +64,11 @@ func NewServer(opts Options) (*Server, error) {
 	auth := opts.Auth
 	if auth == nil {
 		var err error
-		auth, err = NewAuthManager()
+		if strings.TrimSpace(opts.SessionsPath) != "" {
+			auth, err = NewAuthManagerWithStore(opts.SessionsPath)
+		} else {
+			auth, err = NewAuthManager()
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -113,6 +118,8 @@ func NewServer(opts Options) (*Server, error) {
 	mux.HandleFunc("POST /api/auth/logout", s.handleAuthLogout)
 	mux.HandleFunc("POST /api/auth/pair-code", s.handleAuthPairCode)
 	mux.HandleFunc("POST /api/auth/revoke-all", s.handleAuthRevokeAll)
+	mux.HandleFunc("GET /api/auth/sessions", s.handleAuthSessions)
+	mux.HandleFunc("DELETE /api/auth/sessions/{id}", s.handleAuthRevokeSession)
 
 	// System routes.
 	mux.HandleFunc("GET /api/system/info", s.handleSystemInfo)

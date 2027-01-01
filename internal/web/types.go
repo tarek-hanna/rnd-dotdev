@@ -43,6 +43,18 @@ type PairCodeResponse struct {
 	SVG       string    `json:"svg"`
 }
 
+// SessionsResponse is returned by GET /api/auth/sessions.
+type SessionsResponse struct {
+	Sessions []ActiveSession `json:"sessions"`
+}
+
+// RevokeSessionResponse is returned by DELETE /api/auth/sessions/{id}.
+type RevokeSessionResponse struct {
+	Status         string `json:"status"`
+	Message        string `json:"message,omitempty"`
+	CurrentRevoked bool   `json:"currentRevoked"`
+}
+
 // DoctorCheckItem represents one host prerequisite check result.
 type DoctorCheckItem struct {
 	Name   string `json:"name"`
@@ -147,6 +159,8 @@ type ExposePortsRequest struct {
 
 // SessionInfo describes the active authenticated web session.
 type SessionInfo struct {
+	SessionID     string     `json:"id,omitempty"`
+	Device        string     `json:"device,omitempty"`
 	Via           string     `json:"via"`
 	ExpiresAt     *time.Time `json:"expiresAt,omitempty"`
 	TailscaleUser string     `json:"tailscaleUser,omitempty"`
@@ -154,13 +168,14 @@ type SessionInfo struct {
 
 // ProfileResponse is returned by GET /api/profile and PUT /api/profile/git.
 type ProfileResponse struct {
-	Username      string      `json:"username"`
-	Email         string      `json:"email"`
-	Alias         string      `json:"alias"`
-	PubKey        string      `json:"pubKey"`
-	HasSigningKey bool        `json:"hasSigningKey"`
-	Session       SessionInfo `json:"session"`
-	Warnings      []string    `json:"warnings,omitempty"`
+	Username      string          `json:"username"`
+	Email         string          `json:"email"`
+	Alias         string          `json:"alias"`
+	PubKey        string          `json:"pubKey"`
+	HasSigningKey bool            `json:"hasSigningKey"`
+	Session       SessionInfo     `json:"session"`
+	Sessions      []ActiveSession `json:"sessions"`
+	Warnings      []string        `json:"warnings,omitempty"`
 }
 
 // UpdateGitIdentityRequest is the request body for PUT /api/profile/git.

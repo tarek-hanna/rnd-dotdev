@@ -46,7 +46,9 @@ func (s *Server) handleAuthPair(w http.ResponseWriter, r *http.Request) {
 	}
 
 	via := s.detectRequestVia(r)
-	cookie, exp, err := s.auth.IssueSessionCookie(via)
+	device := ParseDeviceLabel(r.UserAgent())
+	tsUser := s.tailscaleUserFromRequest(r, via)
+	cookie, rec, err := s.auth.IssueSessionCookie(via, device, tsUser)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "failed to issue session cookie")
 		return
@@ -56,15 +58,61 @@ func (s *Server) handleAuthPair(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, PairResponse{
 		Authenticated: true,
 		Via:           via,
-		ExpiresAt:     exp,
+		ExpiresAt:     rec.ExpiresAt,
 	})
 }
 
-func (s *Server) handleAuthLogout(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
+	if claims := sessionClaimsFromContext(r.Context()); claims != nil && claims.SessionID != "" {
+		if _, err := s.auth.RevokeSession(claims.SessionID); err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "failed to revoke session")
+			return
+		}
+	}
 	http.SetCookie(w, s.auth.ClearSessionCookie())
 	writeJSON(w, http.StatusOK, ActionResult{
 		Status:  "ok",
 		Message: "signed out",
+	})
+}
+
+func (s *Server) handleAuthSessions(w http.ResponseWriter, r *http.Request) {
+	currentSID := ""
+	if claims := sessionClaimsFromContext(r.Context()); claims != nil {
+		currentSID = claims.SessionID
+	}
+	writeJSON(w, http.StatusOK, SessionsResponse{
+		Sessions: s.auth.ListSessions(currentSID),
+	})
+}
+
+func (s *Server) handleAuthRevokeSession(w http.ResponseWriter, r *http.Request) {
+	targetID := strings.TrimSpace(r.PathValue("id"))
+	if targetID == "" {
+		writeJSONError(w, http.StatusBadRequest, "session id is required")
+		return
+	}
+
+	found, err := s.auth.RevokeSession(targetID)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to revoke session")
+		return
+	}
+	if !found {
+		writeJSONError(w, http.StatusNotFound, "session not found")
+		return
+	}
+
+	currentRevoked := false
+	if claims := sessionClaimsFromContext(r.Context()); claims != nil && claims.SessionID == targetID {
+		currentRevoked = true
+		http.SetCookie(w, s.auth.ClearSessionCookie())
+	}
+
+	writeJSON(w, http.StatusOK, RevokeSessionResponse{
+		Status:         "ok",
+		Message:        "session revoked",
+		CurrentRevoked: currentRevoked,
 	})
 }
 

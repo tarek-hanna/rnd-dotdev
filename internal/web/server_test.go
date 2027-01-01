@@ -9,13 +9,17 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 	"time"
 )
 
 type mockService struct {
+	mu sync.Mutex
+
 	doctorChecks []DoctorCheckItem
 	doctorOK     bool
 	doctorErr    error
@@ -125,9 +129,12 @@ func (m *mockService) StopAllPorts(_ context.Context, _ string) error {
 }
 
 func (m *mockService) StreamLogs(ctx context.Context, opts LogsStreamOptions, stdout, stderr io.Writer) error {
+	m.mu.Lock()
 	m.lastLogsOpts = opts
-	if m.logsFn != nil {
-		return m.logsFn(ctx, opts, stdout, stderr)
+	fn := m.logsFn
+	m.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, opts, stdout, stderr)
 	}
 	_, _ = io.WriteString(stdout, "line 1\nline 2\n")
 	_, _ = io.WriteString(stderr, "warn 1\n")
@@ -211,7 +218,7 @@ func newTestServer(t *testing.T, svc Service, optsMut func(*Options)) (*Server, 
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}
-	cookie, _, err := srv.Auth().IssueSessionCookie("local")
+	cookie, _, err := srv.Auth().IssueSessionCookie("local", "macOS · Chrome", "")
 	if err != nil {
 		t.Fatalf("IssueSessionCookie: %v", err)
 	}
@@ -603,7 +610,7 @@ func TestSystemWorkspacesPortsProfileSettingsAndLogsEndpoints(t *testing.T) {
 		t.Fatalf("GET /api/profile = %d", rec.Code)
 	}
 	var prof ProfileResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &prof); err != nil || prof.Session.Via != "local" || prof.Session.ExpiresAt == nil {
+	if err := json.Unmarshal(rec.Body.Bytes(), &prof); err != nil || prof.Session.Via != "local" || prof.Session.ExpiresAt == nil || prof.Session.SessionID == "" || prof.Session.Device != "macOS · Chrome" || len(prof.Sessions) != 1 || !prof.Sessions[0].Current {
 		t.Fatalf("unexpected profile: %+v err=%v", prof, err)
 	}
 	rec = doReq(srv, http.MethodPut, "/api/profile/git", `{"username":"Bob","email":"bob@example.com"}`, cookie, csrf)
@@ -891,7 +898,7 @@ func TestLogsStreamCancelledOnRevokeAllAndSessionExpiry(t *testing.T) {
 		}
 		// Issue a cookie expiring ~1s from now (ExpiresAt has 1-second Unix resolution).
 		auth.now = func() time.Time { return time.Now().UTC().Truncate(time.Second).Add(-SessionTTL + 2*time.Second) }
-		shortCookie, _, err := auth.IssueSessionCookie("local")
+		shortCookie, _, err := auth.IssueSessionCookie("local", "macOS · Chrome", "")
 		if err != nil {
 			t.Fatalf("IssueSessionCookie: %v", err)
 		}
@@ -1126,5 +1133,266 @@ func TestStartAndRebuildDetachOnClientDisconnect(t *testing.T) {
 				t.Fatal("timed out waiting for detached action to complete")
 			}
 		})
+	}
+}
+
+func TestMultiDeviceSessionsListRevokeSSEAndLogout(t *testing.T) {
+	t.Parallel()
+
+	sessionsPath := filepath.Join(t.TempDir(), "openshell", "sessions.json")
+	svc := &mockService{
+		profile: &ProfileResponse{
+			Username:      "Alice",
+			Email:         "alice@example.com",
+			Alias:         "signing_ed25519",
+			PubKey:        "ssh-ed25519 AAAA",
+			HasSigningKey: true,
+		},
+	}
+
+	srv, err := NewServer(Options{
+		Service:      svc,
+		SessionsPath: sessionsPath,
+		LocalURL:     "http://localhost:7777",
+		RemoteURL:    "https://mac.tailnet.ts.net:8445",
+		SSEKeepalive: 25 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	csrf := map[string]string{"X-Dotdev-CSRF": "1"}
+
+	// Pair Device 1: Mac local Chrome.
+	pairMac, err := srv.Auth().GeneratePairing("http://localhost:7777")
+	if err != nil {
+		t.Fatalf("GeneratePairing mac: %v", err)
+	}
+	rec := doReq(srv, http.MethodPost, "/api/auth/pair", `{"code":"`+pairMac.ShortCode+`"}`, nil, map[string]string{
+		"X-Dotdev-CSRF": "1",
+		"User-Agent":    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("pair mac = %d body=%s", rec.Code, rec.Body.String())
+	}
+	macCookie := rec.Result().Cookies()[0]
+
+	// Small pause so iPhone has strictly newer CreatedAt.
+	time.Sleep(2 * time.Millisecond)
+
+	// Pair Device 2: iPhone remote Safari over Tailscale.
+	pairPhone, err := srv.Auth().GeneratePairing("https://mac.tailnet.ts.net:8445")
+	if err != nil {
+		t.Fatalf("GeneratePairing iphone: %v", err)
+	}
+	rec = doReq(srv, http.MethodPost, "/api/auth/pair", `{"code":"`+pairPhone.Token+`"}`, nil, map[string]string{
+		"X-Dotdev-CSRF":        "1",
+		"User-Agent":           "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1",
+		"Tailscale-User-Login": "alice@example.com",
+		"X-Forwarded-Proto":    "https",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("pair iphone = %d body=%s", rec.Code, rec.Body.String())
+	}
+	iphoneCookie := rec.Result().Cookies()[0]
+
+	// Restart Server backed by the same sessions.json: both sessions survive!
+	srv2, err := NewServer(Options{
+		Service:      svc,
+		SessionsPath: sessionsPath,
+		LocalURL:     "http://localhost:7777",
+		RemoteURL:    "https://mac.tailnet.ts.net:8445",
+		SSEKeepalive: 25 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewServer(restart): %v", err)
+	}
+
+	// GET /api/auth/sessions from Mac sees iPhone (newest, current=false) and Mac (current=true).
+	rec = doReq(srv2, http.MethodGet, "/api/auth/sessions", "", macCookie, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/auth/sessions = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var listResp SessionsResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &listResp); err != nil {
+		t.Fatalf("unmarshal sessions: %v", err)
+	}
+	if len(listResp.Sessions) != 2 {
+		t.Fatalf("sessions len = %d, want 2", len(listResp.Sessions))
+	}
+	iphoneSession := listResp.Sessions[0]
+	macSession := listResp.Sessions[1]
+	if iphoneSession.Device != "iPhone · Safari" || iphoneSession.Via != "remote" || iphoneSession.TailscaleUser != "alice@example.com" || iphoneSession.Current {
+		t.Fatalf("unexpected iPhone session: %+v", iphoneSession)
+	}
+	if macSession.Device != "macOS · Chrome" || macSession.Via != "local" || !macSession.Current {
+		t.Fatalf("unexpected Mac session: %+v", macSession)
+	}
+
+	// GET /api/profile also exposes sessions and current session id/device.
+	rec = doReq(srv2, http.MethodGet, "/api/profile", "", iphoneCookie, map[string]string{
+		"Tailscale-User-Login": "alice@example.com",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/profile (iphone) = %d", rec.Code)
+	}
+	var prof ProfileResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &prof); err != nil {
+		t.Fatalf("unmarshal profile: %v", err)
+	}
+	if prof.Session.SessionID != iphoneSession.ID || prof.Session.Device != "iPhone · Safari" || len(prof.Sessions) != 2 || !prof.Sessions[0].Current || prof.Sessions[1].Current {
+		t.Fatalf("unexpected profile session info: %+v", prof)
+	}
+
+	// Open concurrent SSE log streams for BOTH Mac and iPhone.
+	var mu sync.Mutex
+	startedByWS := map[string]chan struct{}{
+		"mac-ws":    make(chan struct{}),
+		"iphone-ws": make(chan struct{}),
+	}
+	canceledByWS := map[string]chan struct{}{
+		"mac-ws":    make(chan struct{}),
+		"iphone-ws": make(chan struct{}),
+	}
+	svc.logsFn = func(ctx context.Context, opts LogsStreamOptions, stdout, _ io.Writer) error {
+		_, _ = io.WriteString(stdout, "stream "+opts.Workspace+"\n")
+		mu.Lock()
+		st := startedByWS[opts.Workspace]
+		cn := canceledByWS[opts.Workspace]
+		mu.Unlock()
+		close(st)
+		<-ctx.Done()
+		close(cn)
+		return ctx.Err()
+	}
+
+	macStreamCtx, cancelMacStream := context.WithCancel(context.Background())
+	defer cancelMacStream()
+	macStreamDone := make(chan struct{})
+	go func() {
+		defer close(macStreamDone)
+		req := httptest.NewRequest(http.MethodGet, "/api/logs/stream?workspace=mac-ws", nil).WithContext(macStreamCtx)
+		req.Host = "localhost:7777"
+		req.AddCookie(macCookie)
+		srv2.Handler().ServeHTTP(httptest.NewRecorder(), req)
+	}()
+
+	iphoneStreamDone := make(chan struct{})
+	go func() {
+		defer close(iphoneStreamDone)
+		req := httptest.NewRequest(http.MethodGet, "/api/logs/stream?workspace=iphone-ws", nil)
+		req.Host = "localhost:7777"
+		req.AddCookie(iphoneCookie)
+		srv2.Handler().ServeHTTP(httptest.NewRecorder(), req)
+	}()
+
+	for _, ws := range []string{"mac-ws", "iphone-ws"} {
+		select {
+		case <-startedByWS[ws]:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for %s stream to start", ws)
+		}
+	}
+
+	// DELETE unknown session returns 404.
+	rec = doReq(srv2, http.MethodDelete, "/api/auth/sessions/does-not-exist", "", macCookie, csrf)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("DELETE unknown session = %d, want 404", rec.Code)
+	}
+
+	// Mac revokes ONLY iPhone's session.
+	rec = doReq(srv2, http.MethodDelete, "/api/auth/sessions/"+iphoneSession.ID, "", macCookie, csrf)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("DELETE iPhone session = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var revResp RevokeSessionResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &revResp); err != nil {
+		t.Fatalf("unmarshal revoke response: %v", err)
+	}
+	if revResp.CurrentRevoked {
+		t.Fatalf("expected currentRevoked=false when revoking another device, got %+v", revResp)
+	}
+
+	// iPhone's SSE stream must cancel promptly.
+	select {
+	case <-canceledByWS["iphone-ws"]:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected revoking iPhone session to cancel iPhone SSE stream")
+	}
+	select {
+	case <-iphoneStreamDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected iPhone SSE handler to exit")
+	}
+
+	// Mac's SSE stream must NOT be cancelled!
+	select {
+	case <-canceledByWS["mac-ws"]:
+		t.Fatal("revoking iPhone session must NOT cancel Mac SSE stream")
+	case <-time.After(80 * time.Millisecond):
+	}
+	cancelMacStream()
+	select {
+	case <-macStreamDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected Mac SSE handler to exit after client cancel")
+	}
+
+	// iPhone cookie is now rejected (401), while Mac cookie remains valid (200).
+	rec = doReq(srv2, http.MethodGet, "/api/workspaces", "", iphoneCookie, nil)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("revoked iPhone GET /api/workspaces = %d, want 401", rec.Code)
+	}
+	rec = doReq(srv2, http.MethodGet, "/api/workspaces", "", macCookie, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("active Mac GET /api/workspaces = %d, want 200", rec.Code)
+	}
+
+	// Pair a third device and test self-revocation via DELETE /api/auth/sessions/{self}.
+	pairSelf, err := srv2.Auth().GeneratePairing("http://localhost:7777")
+	if err != nil {
+		t.Fatalf("GeneratePairing self: %v", err)
+	}
+	rec = doReq(srv2, http.MethodPost, "/api/auth/pair", `{"code":"`+pairSelf.ShortCode+`"}`, nil, csrf)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("pair self = %d", rec.Code)
+	}
+	selfCookie := rec.Result().Cookies()[0]
+	rec = doReq(srv2, http.MethodGet, "/api/auth/sessions", "", selfCookie, nil)
+	var selfList SessionsResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &selfList); err != nil {
+		t.Fatalf("unmarshal selfList: %v", err)
+	}
+	var selfID string
+	for _, s := range selfList.Sessions {
+		if s.Current {
+			selfID = s.ID
+		}
+	}
+	if selfID == "" {
+		t.Fatal("could not find current session ID")
+	}
+	rec = doReq(srv2, http.MethodDelete, "/api/auth/sessions/"+selfID, "", selfCookie, csrf)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("self DELETE session = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var selfRevResp RevokeSessionResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &selfRevResp); err != nil || !selfRevResp.CurrentRevoked {
+		t.Fatalf("expected currentRevoked=true, got %+v err=%v", selfRevResp, err)
+	}
+	if cookies := rec.Result().Cookies(); len(cookies) != 1 || cookies[0].MaxAge != -1 {
+		t.Fatalf("expected cleared session cookie on self revoke, got %+v", cookies)
+	}
+	if rec := doReq(srv2, http.MethodGet, "/api/workspaces", "", selfCookie, nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("replaying self-revoked cookie = %d, want 401", rec.Code)
+	}
+
+	// POST /api/auth/logout revokes Mac's session server-side so replaying the old cookie fails!
+	rec = doReq(srv2, http.MethodPost, "/api/auth/logout", "", macCookie, csrf)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/auth/logout = %d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = doReq(srv2, http.MethodGet, "/api/workspaces", "", macCookie, nil)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("replaying logged-out cookie = %d, want 401", rec.Code)
 	}
 }

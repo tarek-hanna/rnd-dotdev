@@ -141,10 +141,36 @@ export type LogSource = "all" | "gateway" | "sandbox";
 
 export type LogLevel = "" | "error" | "warn" | "info" | "debug";
 
-export interface ProfileSession {
+export interface ActiveSession {
+  id: string;
+  device: string;
+  via: "local" | "remote" | string;
+  tailscaleUser?: string;
+  createdAt: string;
+  lastSeenAt: string;
+  expiresAt: string;
+  current: boolean;
+}
+
+export interface SessionInfo {
+  id?: string;
+  device?: string;
   via: string;
   expiresAt?: string;
   tailscaleUser?: string;
+}
+
+export type ProfileSession = SessionInfo;
+
+export interface SessionsResponse {
+  sessions: ActiveSession[];
+}
+
+export interface RevokeSessionResponse {
+  status?: string;
+  ok?: boolean;
+  message?: string;
+  currentRevoked?: boolean;
 }
 
 export interface ProfileResponse {
@@ -153,7 +179,8 @@ export interface ProfileResponse {
   alias: string;
   pubKey: string;
   hasSigningKey: boolean;
-  session: ProfileSession;
+  session: SessionInfo;
+  sessions?: ActiveSession[];
   warnings?: string[];
 }
 
@@ -166,6 +193,7 @@ export interface UpdateGitProfileResponse {
   ok?: boolean;
   username: string;
   email: string;
+  sessions?: ActiveSession[];
   warnings?: string[];
 }
 

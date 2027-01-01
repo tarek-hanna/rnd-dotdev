@@ -278,6 +278,15 @@ func PolicyPath() (string, error) {
 	return filepath.Join(dir, "policy.yaml"), nil
 }
 
+// WebSessionsPath returns <ConfigDir>/sessions.json.
+func WebSessionsPath() (string, error) {
+	dir, err := ConfigDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "sessions.json"), nil
+}
+
 // ActivePolicyPath returns the policy path for c (per-workspace if WorkspaceName is set).
 func (c *Config) ActivePolicyPath() (string, error) {
 	if strings.TrimSpace(c.WorkspaceName) != "" {

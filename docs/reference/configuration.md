@@ -11,6 +11,7 @@ All host state files are stored with `0700` directories and `0600` atomic file w
 | `~/.config/dotdev/openshell/gateway.toml` | `dotdev`'s generated copy of the OpenShell gateway config (`[openshell.drivers.docker]`) |
 | `/opt/homebrew/var/openshell/gateway.toml` | Homebrew's active gateway config read by `openshell-gateway` (must contain `allow_driver_config = true`) |
 | `~/.config/dotdev/openshell/policy.yaml` | Global baseline OpenShell sandbox policy |
+| `~/.config/dotdev/openshell/sessions.json` | Persistent Mission Control HMAC signing key and active paired device sessions |
 | `~/.config/dotdev/openshell/ssh_config` | Managed per-workspace SSH config blocks (`Include`d from `~/.ssh/config`) |
 | `~/.config/dotdev/openshell/gh/` | Global GitHub identity and SSH signing key |
 | `~/.config/dotdev/openshell/workspaces/<name>/policy.yaml` | Effective policy for workspace `<name>` |
@@ -89,9 +90,12 @@ creds:
 
 ## Mission Control Web Dashboard (`dotdev web`)
 
-`dotdev web` is **stateless** with respect to authentication and stores no session or pairing files on disk:
+`dotdev web` persists multi-device browser sessions in `~/.config/dotdev/openshell/sessions.json` (`0700` directory, `0600` atomic writes) while keeping single-use pairing credentials strictly in memory:
 
-- The 32-byte HMAC-SHA256 signing key and single-use pairing tokens/short codes are held strictly in memory (restarting `dotdev web` or revoking sessions rotates the key and invalidates all paired browsers).
+- The 32-byte HMAC-SHA256 signing key and active paired device sessions (ID, device label, local/remote origin, Tailscale user, timestamps) are persisted in `sessions.json`, so paired browsers survive `dotdev web` restarts until their 12-hour TTL expires or they are revoked.
+- Single-use pairing tokens and short codes are held strictly in memory (5-minute TTL, consumed on first redemption).
+- Signing out (`POST /api/auth/logout`) or revoking a single device (`DELETE /api/auth/sessions/{id}`) immediately invalidates that device's session server-side and cancels any active `/api/logs/stream` SSE stream for that device without disconnecting other devices.
+- Revoking all sessions (`POST /api/auth/revoke-all`) rotates the 32-byte signing key, clears all tracked sessions and pending pairing codes, cancels all active SSE log streams, and atomically updates `sessions.json`.
 - The HTTP listener binds strictly to `127.0.0.1:<port>`, while the dashboard origin is isolated on `http://localhost:<port>` (requests to `127.0.0.1` redirect `GET`/`HEAD` to `localhost` and reject API/mutating calls with `403` so `dotdev_session` is never shared with `127.0.0.1:<port>` sandbox forwards).
 - Paired browsers receive an `HttpOnly; Secure; SameSite=Strict` `dotdev_session` cookie (12-hour TTL; modern browsers treat `http://localhost` as a Secure Context).
 - Settings edits made through the dashboard update `~/.config/dotdev/openshell/config.json` and push updated `policy.yaml` live to running workspaces; Git identity updates write to `~/.config/dotdev/openshell/gh/`.

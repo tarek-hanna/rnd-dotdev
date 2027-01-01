@@ -6,22 +6,25 @@ import {
   KeyRound,
   Loader2,
   LogOut,
+  Monitor,
   QrCode,
   Save,
   ShieldAlert,
   ShieldCheck,
+  Smartphone,
+  Trash2,
   X,
 } from "lucide-react";
 import { type FormEvent, useCallback, useEffect, useState } from "react";
 import { api } from "../api/client";
-import type { ProfileResponse } from "../api/types";
+import type { ActiveSession, ProfileResponse } from "../api/types";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { PairDeviceModal } from "../components/PairDeviceModal";
 import { useAuth } from "../context/AuthContext";
 import { useRouter } from "../context/RouterContext";
 import { useToast } from "../context/ToastContext";
 
-function formatExpiry(iso?: string): string {
+function formatTimestamp(iso?: string): string {
   if (!iso) {
     return "—";
   }
@@ -30,6 +33,15 @@ function formatExpiry(iso?: string): string {
     return iso;
   }
   return new Date(parsed).toLocaleString();
+}
+
+function isMobileDevice(device: string): boolean {
+  return /(iphone|ipad|android|mobile)/i.test(device);
+}
+
+function isRemoteSession(via?: string): boolean {
+  const normalized = (via ?? "").trim().toLowerCase();
+  return normalized === "remote" || normalized === "tailscale";
 }
 
 export function ProfilePage() {
@@ -50,6 +62,8 @@ export function ProfilePage() {
   const [pairOpen, setPairOpen] = useState<boolean>(false);
   const [confirmRevoke, setConfirmRevoke] = useState<boolean>(false);
   const [revoking, setRevoking] = useState<boolean>(false);
+  const [revokeTarget, setRevokeTarget] = useState<ActiveSession | null>(null);
+  const [revokingDevice, setRevokingDevice] = useState<boolean>(false);
 
   const readOnly = Boolean(auth?.readOnly);
 
@@ -129,6 +143,37 @@ export function ProfilePage() {
       pushToast(err instanceof Error ? err.message : "Failed to revoke sessions", "error");
     } finally {
       setRevoking(false);
+    }
+  };
+
+  const handleRevokeSession = async () => {
+    if (!revokeTarget) {
+      return;
+    }
+    const target = revokeTarget;
+    setRevokingDevice(true);
+    try {
+      const res = await api.revokeSession(target.id);
+      setRevokeTarget(null);
+      if (res.currentRevoked || target.current) {
+        clearAuth();
+        pushToast(`Revoked session for ${target.device}`, "info");
+        navigate("/login", { replace: true });
+        return;
+      }
+      setProfile((current) =>
+        current
+          ? {
+              ...current,
+              sessions: (current.sessions ?? []).filter((session) => session.id !== target.id),
+            }
+          : current,
+      );
+      pushToast(`Revoked session for ${target.device}`, "success");
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : "Failed to revoke device session", "error");
+    } finally {
+      setRevokingDevice(false);
     }
   };
 
@@ -318,7 +363,7 @@ export function ProfilePage() {
           <div className="rounded-xl bg-zinc-50 p-3 dark:bg-zinc-950/60">
             <dt className="text-zinc-500 dark:text-zinc-400">Session Expires</dt>
             <dd className="mt-1 font-mono font-semibold text-zinc-900 dark:text-zinc-100">
-              {formatExpiry(profile.session.expiresAt)}
+              {formatTimestamp(profile.session.expiresAt)}
             </dd>
           </div>
           <div className="rounded-xl bg-zinc-50 p-3 dark:bg-zinc-950/60">
@@ -370,6 +415,121 @@ export function ProfilePage() {
         ) : null}
       </section>
 
+      {/* Active Devices Card */}
+      <section className="rounded-2xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-zinc-900/75">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Monitor className="h-4 w-4 text-sky-500" />
+            <h2 className="text-base font-semibold">Active Devices</h2>
+            <span className="rounded-full bg-zinc-100 px-2 py-0.5 font-mono text-xs font-medium text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
+              {(profile.sessions ?? []).length}
+            </span>
+          </div>
+          <p className="text-xs text-zinc-500 dark:text-zinc-400">
+            Browsers and devices currently signed in to Mission Control.
+          </p>
+        </div>
+
+        {(profile.sessions ?? []).length === 0 ? (
+          <div className="mt-4 rounded-xl border border-dashed border-zinc-300 bg-zinc-50 p-4 text-xs text-zinc-500 dark:border-zinc-800 dark:bg-zinc-950/60 dark:text-zinc-400">
+            No active device sessions found.
+          </div>
+        ) : (
+          <ul className="mt-4 divide-y divide-zinc-200 rounded-xl border border-zinc-200 bg-zinc-50/60 dark:divide-zinc-800 dark:border-zinc-800 dark:bg-zinc-950/40">
+            {(profile.sessions ?? []).map((session) => {
+              const mobile = isMobileDevice(session.device);
+              const remote = isRemoteSession(session.via);
+              const DeviceIcon = mobile ? Smartphone : Monitor;
+              return (
+                <li
+                  key={session.id}
+                  className="flex flex-col gap-3 p-4 sm:flex-row sm:items-start sm:justify-between"
+                >
+                  <div className="flex min-w-0 items-start gap-3">
+                    <div
+                      className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
+                        session.current
+                          ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+                          : "bg-zinc-200/80 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300"
+                      }`}
+                    >
+                      <DeviceIcon className="h-4 w-4" aria-hidden="true" />
+                    </div>
+
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="truncate text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                          {session.device}
+                        </span>
+
+                        {session.current ? (
+                          <span className="inline-flex items-center rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                            This device
+                          </span>
+                        ) : null}
+
+                        <span
+                          className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium ${
+                            remote
+                              ? "border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-300"
+                              : "border-zinc-300 bg-zinc-100 text-zinc-700 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
+                          }`}
+                        >
+                          {remote ? "Tailscale" : "Local"}
+                        </span>
+
+                        {session.tailscaleUser ? (
+                          <span className="truncate font-mono text-xs text-zinc-500 dark:text-zinc-400">
+                            {session.tailscaleUser}
+                          </span>
+                        ) : null}
+                      </div>
+
+                      <dl className="mt-2 grid grid-cols-1 gap-x-4 gap-y-1 text-xs text-zinc-500 sm:grid-cols-3 dark:text-zinc-400">
+                        <div>
+                          <dt className="inline font-medium text-zinc-600 dark:text-zinc-300">
+                            Paired:{" "}
+                          </dt>
+                          <dd className="inline font-mono">{formatTimestamp(session.createdAt)}</dd>
+                        </div>
+                        <div>
+                          <dt className="inline font-medium text-zinc-600 dark:text-zinc-300">
+                            Last active:{" "}
+                          </dt>
+                          <dd className="inline font-mono">
+                            {formatTimestamp(session.lastSeenAt)}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt className="inline font-medium text-zinc-600 dark:text-zinc-300">
+                            Expires:{" "}
+                          </dt>
+                          <dd className="inline font-mono">{formatTimestamp(session.expiresAt)}</dd>
+                        </div>
+                      </dl>
+                    </div>
+                  </div>
+
+                  {!readOnly ? (
+                    <div className="flex shrink-0 items-center sm:pt-0.5">
+                      <button
+                        type="button"
+                        onClick={() => setRevokeTarget(session)}
+                        aria-label={`Revoke ${session.device}`}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-xs font-medium text-rose-600 transition hover:bg-rose-500/20 dark:text-rose-300"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        Revoke
+                      </button>
+                    </div>
+                  ) : null}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
+
       {!readOnly ? (
         <>
           <PairDeviceModal open={pairOpen} onClose={() => setPairOpen(false)} />
@@ -383,6 +543,21 @@ export function ProfilePage() {
             busy={revoking}
             onConfirm={() => void handleRevokeAll()}
             onCancel={() => setConfirmRevoke(false)}
+          />
+
+          <ConfirmDialog
+            open={revokeTarget !== null}
+            title="Revoke device session?"
+            description={
+              revokeTarget?.current
+                ? `This will immediately sign out this browser (${revokeTarget.device}). You will need a fresh pairing code from the terminal to sign back in.`
+                : `This will immediately sign out ${revokeTarget?.device ?? "this device"}. It will need a fresh pairing code to reconnect.`
+            }
+            confirmLabel="Revoke Session"
+            tone="danger"
+            busy={revokingDevice}
+            onConfirm={() => void handleRevokeSession()}
+            onCancel={() => setRevokeTarget(null)}
           />
         </>
       ) : null}

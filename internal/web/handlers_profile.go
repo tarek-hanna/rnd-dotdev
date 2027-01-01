@@ -36,12 +36,16 @@ func (s *Server) populateProfileSession(r *http.Request, profile *ProfileRespons
 	}
 	claims := sessionClaimsFromContext(r.Context())
 	if claims == nil {
+		profile.Sessions = []ActiveSession{}
 		return
 	}
 	exp := time.Unix(claims.ExpiresAt, 0).UTC()
 	profile.Session = SessionInfo{
+		SessionID:     claims.SessionID,
+		Device:        claims.Device,
 		Via:           claims.Via,
 		ExpiresAt:     &exp,
 		TailscaleUser: s.tailscaleUserFromRequest(r, claims.Via),
 	}
+	profile.Sessions = s.auth.ListSessions(claims.SessionID)
 }
