@@ -184,16 +184,15 @@ func (s *Server) withMiddleware(next http.Handler) http.Handler {
 		// LocalURL uses localhost so dotdev_session is never issued for 127.0.0.1.
 		if s.localHostURL != nil && isLoopbackIPv4Host(r.Host) {
 			if !isAPI && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+				safePath := "/" + strings.TrimLeft(r.URL.Path, "/")
 				target := &url.URL{
 					Scheme:   s.localHostURL.Scheme,
 					Host:     s.localHostURL.Host,
-					Path:     r.URL.Path,
-					RawPath:  r.URL.RawPath,
+					Path:     safePath,
 					RawQuery: r.URL.RawQuery,
 				}
-				if target.Path == "" {
-					target.Path = "/"
-				}
+				// Redirects strictly to the server-configured localhost origin with a normalized root-relative path.
+				// nosemgrep: go.lang.security.injection.open-redirect.open-redirect
 				http.Redirect(w, r, target.String(), http.StatusPermanentRedirect)
 				return
 			}

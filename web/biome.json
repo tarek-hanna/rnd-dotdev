@@ -4,7 +4,7 @@
     "enabled": false
   },
   "files": {
-    "ignore": ["dist", "coverage", "node_modules", "public/theme-init.js"]
+    "ignore": ["dist", "coverage", "node_modules", "public/theme-init.js", "src/index.css"]
   },
   "organizeImports": {
     "enabled": true

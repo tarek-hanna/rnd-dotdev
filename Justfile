@@ -1,13 +1,17 @@
 version := "0.1.0"
 commit := `git rev-parse --short HEAD 2>/dev/null || echo none`
 install_dir := env_var_or_default("INSTALL_DIR", env_var("HOME") + "/.local/bin")
+export PATH := "/workspace/config/bun/bin:" + env_var("PATH")
 
 # Download and tidy Go module dependencies
 setup-go:
     go mod download && go mod tidy
 
-# Install frontend dependencies in web/
+# Install frontend dependencies in web/ (auto-installs Bun into /workspace/config/bun inside dotdev sandboxes)
 setup-js:
+    @if ! command -v bun >/dev/null 2>&1 && [ -d /workspace/config ]; then \
+        curl -fsSL https://bun.sh/install | BUN_INSTALL=/workspace/config/bun bash; \
+    fi
     cd web && if [ -f bun.lock ]; then bun install --frozen-lockfile; else bun install; fi
 
 # Install both Go and frontend dependencies
