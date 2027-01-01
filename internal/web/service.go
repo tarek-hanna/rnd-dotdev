@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"dotdev/internal/config"
@@ -121,11 +122,45 @@ func detectHostEditors() bool {
 
 // DefaultService implements Service by delegating to internal/openshell,
 // internal/config, internal/state, internal/dockerfile, and internal/lockfile.
-type DefaultService struct{}
+type DefaultService struct {
+	mu sync.Mutex
+}
 
 // NewDefaultService constructs a DefaultService backed by the local host state.
 func NewDefaultService() *DefaultService {
 	return &DefaultService{}
+}
+
+// mutateGlobalConfig serializes read-modify-write updates against global
+// openshell config.json so concurrent or long-running operations never clobber
+// intervening edits.
+func (s *DefaultService) mutateGlobalConfig(fn func(*openshell.Config) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	cfg, err := openshell.LoadConfig()
+	if err != nil {
+		return fmt.Errorf("load global config: %w", err)
+	}
+	if err := fn(cfg); err != nil {
+		return err
+	}
+	return cfg.Save()
+}
+
+// mutateState serializes read-modify-write updates against ~/.config/dotdev/state.json.
+func (s *DefaultService) mutateState(fn func(*state.Registry) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	reg, err := state.Load()
+	if err != nil {
+		return fmt.Errorf("load workspace registry: %w", err)
+	}
+	if err := fn(reg); err != nil {
+		return err
+	}
+	return reg.Save()
 }
 
 type resolvedWS struct {
@@ -359,20 +394,19 @@ func (s *DefaultService) StartWorkspace(ctx context.Context, name string, logOut
 		}
 	}
 
-	if reg, regErr := state.Load(); regErr == nil {
-		_ = reg.Upsert(state.Entry{
+	_ = s.mutateState(func(reg *state.Registry) error {
+		return reg.Upsert(state.Entry{
 			Name:        ws.name,
 			ContainerID: ws.wsCfg.SandboxName,
 			Path:        ws.rootDir,
 			Status:      state.StatusRunning,
 			Image:       ws.wsCfg.Image,
 		})
-		_ = reg.Save()
-	}
+	})
 	if ws.rootDir != "" {
 		_ = lockfile.Write(ws.rootDir, ws.name)
 	}
-	if err := startDeclaredPorts(ctx, ws, logOut); err != nil {
+	if err := s.startDeclaredPorts(ctx, ws, logOut); err != nil {
 		return err
 	}
 	fmt.Fprintf(logOut, "Workspace %q is running.\n", ws.name)
@@ -387,17 +421,16 @@ func (s *DefaultService) StopWorkspace(ctx context.Context, name string) error {
 	if err := ws.client.StopSandbox(ctx); err != nil {
 		return err
 	}
-	if err := stopAllWorkspaceForwards(ctx, ws.globCfg, ws.name); err != nil {
+	if err := s.stopAllWorkspaceForwards(ctx, ws.name); err != nil {
 		return err
 	}
-	_ = ws.globCfg.Save()
-	if reg, regErr := state.Load(); regErr == nil {
+	_ = s.mutateState(func(reg *state.Registry) error {
 		if e, ok := reg.Get(ws.name); ok {
 			e.Status = state.StatusStopped
-			_ = reg.Upsert(*e)
-			_ = reg.Save()
+			return reg.Upsert(*e)
 		}
-	}
+		return nil
+	})
 	return nil
 }
 
@@ -433,18 +466,22 @@ func (s *DefaultService) StopAllWorkspaces(ctx context.Context) (*StopAllResult,
 			res.Errors = append(res.Errors, fmt.Sprintf("stop %s: %v", e.Name, stopErr))
 			continue
 		}
-		if fwdErr := stopAllWorkspaceForwards(ctx, globCfg, e.Name); fwdErr != nil {
+		if fwdErr := s.stopAllWorkspaceForwards(ctx, e.Name); fwdErr != nil {
 			res.Errors = append(res.Errors, fmt.Sprintf("stop forwards %s: %v", e.Name, fwdErr))
 		}
-		if entry, ok := reg.Get(e.Name); ok {
-			entry.Status = state.StatusStopped
-			_ = reg.Upsert(*entry)
+		wsName := e.Name
+		if stateErr := s.mutateState(func(freshReg *state.Registry) error {
+			if entry, ok := freshReg.Get(wsName); ok {
+				entry.Status = state.StatusStopped
+				return freshReg.Upsert(*entry)
+			}
+			return nil
+		}); stateErr != nil {
+			res.Errors = append(res.Errors, fmt.Sprintf("update state %s: %v", e.Name, stateErr))
 		}
 		res.Stopped = append(res.Stopped, e.Name)
 	}
 
-	_ = globCfg.Save()
-	_ = reg.Save()
 	return res, nil
 }
 
@@ -462,13 +499,13 @@ func (s *DefaultService) RestartWorkspace(ctx context.Context, name string) erro
 	if err := ws.client.StartSandbox(ctx); err != nil {
 		return err
 	}
-	if reg, regErr := state.Load(); regErr == nil {
+	_ = s.mutateState(func(reg *state.Registry) error {
 		if e, ok := reg.Get(ws.name); ok {
 			e.Status = state.StatusRunning
-			_ = reg.Upsert(*e)
-			_ = reg.Save()
+			return reg.Upsert(*e)
 		}
-	}
+		return nil
+	})
 	return nil
 }
 
@@ -509,17 +546,16 @@ func (s *DefaultService) RebuildWorkspace(ctx context.Context, name string, logO
 	if err := ws.client.CreateSandbox(ctx); err != nil {
 		return err
 	}
-	if reg, regErr := state.Load(); regErr == nil {
-		_ = reg.Upsert(state.Entry{
+	_ = s.mutateState(func(reg *state.Registry) error {
+		return reg.Upsert(state.Entry{
 			Name:        ws.name,
 			ContainerID: ws.wsCfg.SandboxName,
 			Path:        ws.rootDir,
 			Status:      state.StatusRunning,
 			Image:       ws.wsCfg.Image,
 		})
-		_ = reg.Save()
-	}
-	if err := startDeclaredPorts(ctx, ws, logOut); err != nil {
+	})
+	if err := s.startDeclaredPorts(ctx, ws, logOut); err != nil {
 		return err
 	}
 	fmt.Fprintf(logOut, "Rebuilt workspace %q (%s) successfully.\n", ws.name, ws.wsCfg.SandboxName)
@@ -644,24 +680,29 @@ func (s *DefaultService) ExposePorts(ctx context.Context, name string, ports []s
 			return nil, err
 		}
 	}
-	if ws.globCfg.Forwards == nil {
-		ws.globCfg.Forwards = make(map[string]openshell.ForwardEntry)
-	}
+	var latest []PortItem
 	for _, m := range mappings {
 		if err := ws.client.StartForwardMapping(ctx, m); err != nil {
 			return nil, err
 		}
-		ws.globCfg.Forwards[forwardKeyFor(ws.name, m.HostPort)] = openshell.ForwardEntry{
-			HostPort:    m.HostPort,
-			SandboxPort: m.SandboxPort,
-			Source:      "ad-hoc",
-			UpdatedAt:   time.Now().UTC(),
-		}
-		if err := ws.globCfg.Save(); err != nil {
+		mapping := m
+		if err := s.mutateGlobalConfig(func(cfg *openshell.Config) error {
+			if cfg.Forwards == nil {
+				cfg.Forwards = make(map[string]openshell.ForwardEntry)
+			}
+			cfg.Forwards[forwardKeyFor(ws.name, mapping.HostPort)] = openshell.ForwardEntry{
+				HostPort:    mapping.HostPort,
+				SandboxPort: mapping.SandboxPort,
+				Source:      "ad-hoc",
+				UpdatedAt:   time.Now().UTC(),
+			}
+			latest = workspacePortItems(cfg, ws.name)
+			return nil
+		}); err != nil {
 			return nil, fmt.Errorf("save port forward %s: %w", m.String(), err)
 		}
 	}
-	return workspacePortItems(ws.globCfg, ws.name), nil
+	return latest, nil
 }
 
 func (s *DefaultService) StopPort(ctx context.Context, name string, hostPort int) error {
@@ -675,11 +716,13 @@ func (s *DefaultService) StopPort(ctx context.Context, name string, hostPort int
 	if err := ws.client.StopForward(ctx, hostPort); err != nil {
 		return err
 	}
-	if ws.globCfg.Forwards != nil {
-		delete(ws.globCfg.Forwards, forwardKeyFor(ws.name, hostPort))
-		if err := ws.globCfg.Save(); err != nil {
-			return fmt.Errorf("save config after stopping port %d: %w", hostPort, err)
+	if err := s.mutateGlobalConfig(func(cfg *openshell.Config) error {
+		if cfg.Forwards != nil {
+			delete(cfg.Forwards, forwardKeyFor(ws.name, hostPort))
 		}
+		return nil
+	}); err != nil {
+		return fmt.Errorf("save config after stopping port %d: %w", hostPort, err)
 	}
 	return nil
 }
@@ -689,7 +732,7 @@ func (s *DefaultService) StopAllPorts(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
-	return stopAllWorkspaceForwards(ctx, ws.globCfg, ws.name)
+	return s.stopAllWorkspaceForwards(ctx, ws.name)
 }
 
 func (s *DefaultService) StreamLogs(ctx context.Context, opts LogsStreamOptions, stdout, stderr io.Writer) error {
@@ -756,22 +799,37 @@ func (s *DefaultService) UpdateGitIdentity(ctx context.Context, username, email 
 		return nil, err
 	}
 
-	// Best-effort sync to running tracked workspaces.
-	if reg, regErr := state.Load(); regErr == nil {
+	// Best-effort sync to running tracked workspaces, recording per-workspace warnings.
+	var warnings []string
+	if reg, regErr := state.Load(); regErr != nil {
+		warnings = append(warnings, fmt.Sprintf("load workspace registry for git config sync: %v", regErr))
+	} else {
 		for _, entry := range reg.List() {
 			ws, wsErr := s.resolveWorkspace(entry.Name)
 			if wsErr != nil {
+				warnings = append(warnings, fmt.Sprintf("workspace %s: %v", entry.Name, wsErr))
 				continue
 			}
 			st, inspectErr := ws.client.InspectSandbox(ctx, ws.wsCfg.SandboxName)
-			if inspectErr != nil || !st.Exists || !isSandboxRunning(st.Status) {
+			if inspectErr != nil {
+				warnings = append(warnings, fmt.Sprintf("workspace %s: inspect sandbox: %v", entry.Name, inspectErr))
 				continue
 			}
-			_ = ws.client.SyncGHSigning(ctx)
+			if !st.Exists || !isSandboxRunning(st.Status) {
+				continue
+			}
+			if syncErr := ws.client.SyncGHConfig(ctx); syncErr != nil {
+				warnings = append(warnings, fmt.Sprintf("workspace %s: sync git config: %v", entry.Name, syncErr))
+			}
 		}
 	}
 
-	return s.GetProfile(ctx)
+	prof, err := s.GetProfile(ctx)
+	if err != nil {
+		return nil, err
+	}
+	prof.Warnings = warnings
+	return prof, nil
 }
 
 func (s *DefaultService) GetSettings(_ context.Context) (*SettingsResponse, error) {
@@ -786,90 +844,112 @@ func (s *DefaultService) UpdateSettings(ctx context.Context, req UpdateSettingsR
 	if req.Image == nil && req.AllowRegistries == nil {
 		return nil, fmt.Errorf("%w: image or allowRegistries must be provided", ErrInvalidInput)
 	}
-	cfg, err := openshell.LoadConfig()
-	if err != nil {
-		return nil, err
-	}
-	if req.Image != nil {
-		if err := cfg.SetValue("image", *req.Image); err != nil {
-			return nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
+	var (
+		policyChanged bool
+		resp          *SettingsResponse
+	)
+	if err := s.mutateGlobalConfig(func(cfg *openshell.Config) error {
+		if req.Image != nil {
+			if err := cfg.SetValue("image", *req.Image); err != nil {
+				return fmt.Errorf("%w: %v", ErrInvalidInput, err)
+			}
 		}
-	}
-	policyChanged := false
-	if req.AllowRegistries != nil {
-		if cfg.AllowRegistries != *req.AllowRegistries {
-			policyChanged = true
+		if req.AllowRegistries != nil {
+			if cfg.AllowRegistries != *req.AllowRegistries {
+				policyChanged = true
+			}
+			cfg.AllowRegistries = *req.AllowRegistries
 		}
-		cfg.AllowRegistries = *req.AllowRegistries
-	}
-	if err := openshell.WriteBootstrapFiles(cfg); err != nil {
+		if err := openshell.WriteBootstrapFiles(cfg); err != nil {
+			return err
+		}
+		resp = buildSettingsResponse(cfg)
+		return nil
+	}); err != nil {
 		return nil, err
 	}
 	if policyChanged {
-		s.applyPolicyLiveBestEffort(ctx)
+		resp.Warnings = s.applyPolicyLiveBestEffort(ctx)
 	}
-	return buildSettingsResponse(cfg), nil
+	return resp, nil
 }
 
 func (s *DefaultService) AddAllowHost(ctx context.Context, host string) (*SettingsResponse, error) {
-	cfg, err := openshell.LoadConfig()
-	if err != nil {
+	var resp *SettingsResponse
+	if err := s.mutateGlobalConfig(func(cfg *openshell.Config) error {
+		added, _, err := cfg.AddAllowHost(host)
+		if err != nil {
+			return fmt.Errorf("%w: %v", ErrInvalidInput, err)
+		}
+		if added {
+			if err := openshell.WriteBootstrapFiles(cfg); err != nil {
+				return err
+			}
+		}
+		resp = buildSettingsResponse(cfg)
+		return nil
+	}); err != nil {
 		return nil, err
 	}
-	added, _, err := cfg.AddAllowHost(host)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
-	}
-	if added {
-		if err := openshell.WriteBootstrapFiles(cfg); err != nil {
-			return nil, err
-		}
-	}
-	s.applyPolicyLiveBestEffort(ctx)
-	return buildSettingsResponse(cfg), nil
+	resp.Warnings = s.applyPolicyLiveBestEffort(ctx)
+	return resp, nil
 }
 
 func (s *DefaultService) RemoveAllowHost(ctx context.Context, host string) (*SettingsResponse, error) {
-	cfg, err := openshell.LoadConfig()
-	if err != nil {
+	var resp *SettingsResponse
+	if err := s.mutateGlobalConfig(func(cfg *openshell.Config) error {
+		removed, _, err := cfg.RemoveAllowHost(host)
+		if err != nil {
+			return fmt.Errorf("%w: %v", ErrInvalidInput, err)
+		}
+		if removed {
+			if err := openshell.WriteBootstrapFiles(cfg); err != nil {
+				return err
+			}
+		}
+		resp = buildSettingsResponse(cfg)
+		return nil
+	}); err != nil {
 		return nil, err
 	}
-	removed, _, err := cfg.RemoveAllowHost(host)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
-	}
-	if removed {
-		if err := openshell.WriteBootstrapFiles(cfg); err != nil {
-			return nil, err
-		}
-	}
-	s.applyPolicyLiveBestEffort(ctx)
-	return buildSettingsResponse(cfg), nil
+	resp.Warnings = s.applyPolicyLiveBestEffort(ctx)
+	return resp, nil
 }
 
-func (s *DefaultService) applyPolicyLiveBestEffort(ctx context.Context) {
+func (s *DefaultService) applyPolicyLiveBestEffort(ctx context.Context) []string {
 	reg, err := state.Load()
 	if err != nil {
-		return
+		return []string{fmt.Sprintf("load workspace registry: %v", err)}
 	}
+	var warnings []string
 	for _, entry := range reg.List() {
 		ws, wsErr := s.resolveWorkspace(entry.Name)
 		if wsErr != nil {
+			warnings = append(warnings, fmt.Sprintf("workspace %s: %v", entry.Name, wsErr))
 			continue
 		}
 		policyPath, writeErr := openshell.WriteWorkspacePolicy(ws.wsCfg)
 		if writeErr != nil {
+			warnings = append(warnings, fmt.Sprintf("workspace %s: write policy: %v", entry.Name, writeErr))
 			continue
 		}
 		if lintErr := ws.client.LintPolicy(ctx, policyPath); lintErr != nil {
+			warnings = append(warnings, fmt.Sprintf("workspace %s: lint policy: %v", entry.Name, lintErr))
 			continue
 		}
 		st, inspectErr := ws.client.InspectSandbox(ctx, ws.wsCfg.SandboxName)
-		if inspectErr != nil || !st.Exists || !isSandboxRunning(st.Status) {
+		if inspectErr != nil {
+			warnings = append(warnings, fmt.Sprintf("workspace %s: inspect sandbox: %v", entry.Name, inspectErr))
 			continue
 		}
-		_ = ws.client.ApplyPolicy(ctx)
+		if !st.Exists || !isSandboxRunning(st.Status) {
+			continue
+		}
+		if applyErr := ws.client.ApplyPolicy(ctx); applyErr != nil {
+			warnings = append(warnings, fmt.Sprintf("workspace %s: apply policy: %v", entry.Name, applyErr))
+		}
 	}
+	return warnings
 }
 
 func buildSettingsResponse(cfg *openshell.Config) *SettingsResponse {
@@ -1049,7 +1129,7 @@ func ensureWorkspaceImage(ctx context.Context, ws *resolvedWS, logOut io.Writer)
 	return nil
 }
 
-func startDeclaredPorts(ctx context.Context, ws *resolvedWS, logOut io.Writer) error {
+func (s *DefaultService) startDeclaredPorts(ctx context.Context, ws *resolvedWS, logOut io.Writer) error {
 	if len(ws.projCfg.Network.Ports) == 0 {
 		return nil
 	}
@@ -1057,30 +1137,36 @@ func startDeclaredPorts(ctx context.Context, ws *resolvedWS, logOut io.Writer) e
 	if err != nil {
 		return fmt.Errorf("%w: invalid network.ports for workspace %q: %v", ErrInvalidInput, ws.name, err)
 	}
-	if ws.globCfg.Forwards == nil {
-		ws.globCfg.Forwards = make(map[string]openshell.ForwardEntry)
-	}
 	for _, m := range mappings {
 		fmt.Fprintf(logOut, "Starting loopback forward 127.0.0.1:%d -> %d...\n", m.HostPort, m.SandboxPort)
 		if err := ws.client.StartForwardMapping(ctx, m); err != nil {
 			return fmt.Errorf("expose port %s for workspace %q: %w", m.String(), ws.name, err)
 		}
-		ws.globCfg.Forwards[forwardKeyFor(ws.name, m.HostPort)] = openshell.ForwardEntry{
-			HostPort:    m.HostPort,
-			SandboxPort: m.SandboxPort,
-			Source:      "config",
-			UpdatedAt:   time.Now().UTC(),
-		}
-		if err := ws.globCfg.Save(); err != nil {
+		mapping := m
+		if err := s.mutateGlobalConfig(func(cfg *openshell.Config) error {
+			if cfg.Forwards == nil {
+				cfg.Forwards = make(map[string]openshell.ForwardEntry)
+			}
+			cfg.Forwards[forwardKeyFor(ws.name, mapping.HostPort)] = openshell.ForwardEntry{
+				HostPort:    mapping.HostPort,
+				SandboxPort: mapping.SandboxPort,
+				Source:      "config",
+				UpdatedAt:   time.Now().UTC(),
+			}
+			return nil
+		}); err != nil {
 			return fmt.Errorf("save port forward %s: %w", m.String(), err)
 		}
 	}
 	return nil
 }
 
-func stopAllWorkspaceForwards(ctx context.Context, globCfg *openshell.Config, wsName string) error {
-	if globCfg == nil || len(globCfg.Forwards) == 0 {
-		return nil
+func (s *DefaultService) stopAllWorkspaceForwards(ctx context.Context, wsName string) error {
+	s.mu.Lock()
+	globCfg, err := openshell.LoadConfig()
+	s.mu.Unlock()
+	if err != nil {
+		return fmt.Errorf("load global config: %w", err)
 	}
 	items := workspacePortItems(globCfg, wsName)
 	if len(items) == 0 {
@@ -1094,8 +1180,13 @@ func stopAllWorkspaceForwards(ctx context.Context, globCfg *openshell.Config, ws
 			errs = append(errs, fmt.Errorf("stop port forward 127.0.0.1:%d: %w", p.HostPort, err))
 			continue
 		}
-		delete(globCfg.Forwards, forwardKeyFor(wsName, p.HostPort))
-		if saveErr := globCfg.Save(); saveErr != nil {
+		port := p.HostPort
+		if saveErr := s.mutateGlobalConfig(func(cfg *openshell.Config) error {
+			if cfg.Forwards != nil {
+				delete(cfg.Forwards, forwardKeyFor(wsName, port))
+			}
+			return nil
+		}); saveErr != nil {
 			errs = append(errs, fmt.Errorf("save after stopping port %d: %w", p.HostPort, saveErr))
 		}
 	}

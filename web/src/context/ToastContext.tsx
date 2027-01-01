@@ -1,4 +1,4 @@
-import { AlertCircle, CheckCircle2, Info, X } from "lucide-react";
+import { AlertCircle, AlertTriangle, CheckCircle2, Info, X } from "lucide-react";
 import {
   type ReactNode,
   createContext,
@@ -9,7 +9,7 @@ import {
   useState,
 } from "react";
 
-export type ToastTone = "success" | "error" | "info";
+export type ToastTone = "success" | "error" | "warning" | "info";
 
 interface ToastItem {
   id: number;
@@ -52,21 +52,24 @@ export function ToastProvider({ children }: { children: ReactNode }) {
         className="pointer-events-none fixed right-4 bottom-20 z-50 flex max-w-sm flex-col gap-2 md:bottom-5"
       >
         {toasts.map((toast) => (
-          <div
+          <output
             key={toast.id}
-            role="status"
             className={`pointer-events-auto flex items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-sm shadow-lg backdrop-blur-md ${
               toast.tone === "success"
                 ? "border-emerald-500/30 bg-emerald-950/90 text-emerald-100"
                 : toast.tone === "error"
                   ? "border-rose-500/30 bg-rose-950/90 text-rose-100"
-                  : "border-zinc-700 bg-zinc-900/95 text-zinc-100"
+                  : toast.tone === "warning"
+                    ? "border-amber-500/40 bg-amber-950/90 text-amber-100"
+                    : "border-zinc-700 bg-zinc-900/95 text-zinc-100"
             }`}
           >
             {toast.tone === "success" ? (
               <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
             ) : toast.tone === "error" ? (
               <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+            ) : toast.tone === "warning" ? (
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
             ) : (
               <Info className="mt-0.5 h-4 w-4 shrink-0 text-sky-400" />
             )}
@@ -79,7 +82,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
             >
               <X className="h-3.5 w-3.5" />
             </button>
-          </div>
+          </output>
         ))}
       </div>
     </ToastContext.Provider>

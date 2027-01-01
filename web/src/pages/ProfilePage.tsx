@@ -1,4 +1,5 @@
 import {
+  AlertTriangle,
   Check,
   Copy,
   GitBranch,
@@ -9,6 +10,7 @@ import {
   Save,
   ShieldAlert,
   ShieldCheck,
+  X,
 } from "lucide-react";
 import { type FormEvent, useCallback, useEffect, useState } from "react";
 import { api } from "../api/client";
@@ -42,6 +44,7 @@ export function ProfilePage() {
   const [username, setUsername] = useState<string>("");
   const [email, setEmail] = useState<string>("");
   const [savingGit, setSavingGit] = useState<boolean>(false);
+  const [gitWarnings, setGitWarnings] = useState<string[]>([]);
 
   const [copiedKey, setCopiedKey] = useState<boolean>(false);
   const [pairOpen, setPairOpen] = useState<boolean>(false);
@@ -81,7 +84,18 @@ export function ProfilePage() {
           ? { ...current, username: updated.username, email: updated.email }
           : current,
       );
-      pushToast("Git identity saved and synced to running workspaces", "success");
+      const warnings = Array.from(
+        new Set((updated.warnings ?? []).map((item) => item.trim()).filter((item) => item.length > 0)),
+      );
+      setGitWarnings(warnings);
+      if (warnings.length > 0) {
+        pushToast(
+          `Git identity saved with ${warnings.length} sync warning${warnings.length === 1 ? "" : "s"}`,
+          "warning",
+        );
+      } else {
+        pushToast("Git identity saved and synced to running workspaces", "success");
+      }
     } catch (err) {
       pushToast(err instanceof Error ? err.message : "Failed to update Git identity", "error");
     } finally {
@@ -192,6 +206,35 @@ export function ProfilePage() {
               />
             </div>
 
+            {gitWarnings.length > 0 ? (
+              <div
+                role="alert"
+                className="flex items-start justify-between gap-2.5 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-800 dark:text-amber-200"
+              >
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
+                  <div className="space-y-1">
+                    <p className="font-medium">
+                      Saved locally, but syncing to one or more sandboxes reported warnings:
+                    </p>
+                    <ul className="list-disc space-y-0.5 pl-4 font-mono">
+                      {gitWarnings.map((warning) => (
+                        <li key={warning}>{warning}</li>
+                      ))}
+                    </ul>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setGitWarnings([])}
+                  aria-label="Dismiss warnings"
+                  className="rounded p-0.5 text-amber-700/70 hover:bg-amber-500/20 hover:text-amber-900 dark:text-amber-300/70 dark:hover:text-amber-100"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            ) : null}
+
             {!readOnly ? (
               <button
                 type="submit"
@@ -287,14 +330,16 @@ export function ProfilePage() {
         </dl>
 
         <div className="mt-5 flex flex-wrap items-center gap-2.5 border-t border-zinc-100 pt-4 dark:border-zinc-800">
-          <button
-            type="button"
-            onClick={() => setPairOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-sky-500"
-          >
-            <QrCode className="h-3.5 w-3.5" />
-            Pair New Device
-          </button>
+          {!readOnly ? (
+            <button
+              type="button"
+              onClick={() => setPairOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-sky-500"
+            >
+              <QrCode className="h-3.5 w-3.5" />
+              Pair New Device
+            </button>
+          ) : null}
 
           <button
             type="button"
@@ -305,29 +350,42 @@ export function ProfilePage() {
             Sign Out
           </button>
 
-          <button
-            type="button"
-            onClick={() => setConfirmRevoke(true)}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-2 text-xs font-medium text-rose-600 transition hover:bg-rose-500/20 dark:text-rose-300"
-          >
-            <ShieldAlert className="h-3.5 w-3.5" />
-            Revoke All Devices
-          </button>
+          {!readOnly ? (
+            <button
+              type="button"
+              onClick={() => setConfirmRevoke(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-2 text-xs font-medium text-rose-600 transition hover:bg-rose-500/20 dark:text-rose-300"
+            >
+              <ShieldAlert className="h-3.5 w-3.5" />
+              Revoke All Devices
+            </button>
+          ) : null}
         </div>
+
+        {readOnly ? (
+          <p className="mt-3 text-xs text-amber-700 dark:text-amber-300">
+            Pairing new devices and revoking sessions are disabled while <code>--read-only</code>{" "}
+            mode is active.
+          </p>
+        ) : null}
       </section>
 
-      <PairDeviceModal open={pairOpen} onClose={() => setPairOpen(false)} />
+      {!readOnly ? (
+        <>
+          <PairDeviceModal open={pairOpen} onClose={() => setPairOpen(false)} />
 
-      <ConfirmDialog
-        open={confirmRevoke}
-        title="Revoke all paired devices?"
-        description="This immediately rotates the in-memory signing key and signs out every browser, including this one. You will need a fresh pairing code from the terminal to sign back in."
-        confirmLabel="Revoke All Sessions"
-        tone="danger"
-        busy={revoking}
-        onConfirm={() => void handleRevokeAll()}
-        onCancel={() => setConfirmRevoke(false)}
-      />
+          <ConfirmDialog
+            open={confirmRevoke}
+            title="Revoke all paired devices?"
+            description="This immediately rotates the in-memory signing key and signs out every browser, including this one. You will need a fresh pairing code from the terminal to sign back in."
+            confirmLabel="Revoke All Sessions"
+            tone="danger"
+            busy={revoking}
+            onConfirm={() => void handleRevokeAll()}
+            onCancel={() => setConfirmRevoke(false)}
+          />
+        </>
+      ) : null}
     </div>
   );
 }

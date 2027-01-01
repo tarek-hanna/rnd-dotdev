@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -59,7 +60,7 @@ code and short code on startup; press Ctrl+C to stop and clean up Tailscale Serv
 			}
 			defer ln.Close()
 
-			localURL := fmt.Sprintf("http://127.0.0.1:%d", boundPort)
+			localURL := fmt.Sprintf("http://localhost:%d", boundPort)
 			remoteURL := ""
 			var (
 				tsBin     string
@@ -103,10 +104,14 @@ code and short code on startup; press Ctrl+C to stop and clean up Tailscale Serv
 			}
 
 			srv, err := web.NewServer(web.Options{
-				Service:   web.NewDefaultService(),
-				ReadOnly:  readOnlyFlag,
-				LocalURL:  localURL,
-				RemoteURL: remoteURL,
+				Service:     web.NewDefaultService(),
+				ReadOnly:    readOnlyFlag,
+				LocalURL:    localURL,
+				RemoteURL:   remoteURL,
+				BaseContext: ctx,
+				OnRevoke: func(newPairing web.PairingCode) {
+					printRevokePairing(cmd.OutOrStdout(), newPairing)
+				},
 			})
 			if err != nil {
 				return fmt.Errorf("initialize web server: %w", err)
@@ -133,6 +138,7 @@ code and short code on startup; press Ctrl+C to stop and clean up Tailscale Serv
 
 			httpSrv := &http.Server{
 				Handler:           srv.Handler(),
+				BaseContext:       func(net.Listener) context.Context { return ctx },
 				ReadHeaderTimeout: 10 * time.Second,
 			}
 
@@ -215,6 +221,18 @@ func printWebBanner(out io.Writer, localURL, remoteURL string, readOnly bool, pa
 	fmt.Fprintln(out, "\nScan QR code to pair your browser (or enter the pairing code at /login):")
 	fmt.Fprint(out, termQR)
 	fmt.Fprintln(out, "Press Ctrl+C to stop.")
+}
+
+func printRevokePairing(out io.Writer, pairing web.PairingCode) {
+	termQR, err := web.RenderTerminalQR(pairing.URL)
+	var buf bytes.Buffer
+	fmt.Fprintln(&buf, "\nAll sessions were revoked. Generated a fresh pairing code:")
+	fmt.Fprintf(&buf, "  Pairing code: %s (expires at %s)\n", pairing.ShortCode, pairing.ExpiresAt.Local().Format(time.Kitchen))
+	if err == nil {
+		fmt.Fprintln(&buf, "\nScan QR code to re-pair your browser (or enter the pairing code at /login):")
+		fmt.Fprint(&buf, termQR)
+	}
+	_, _ = io.WriteString(out, buf.String())
 }
 
 func openBrowserURL(target string) {

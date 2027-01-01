@@ -139,7 +139,7 @@ func TestSessionCookieSignVerifyTamperExpiryAndRevokeAll(t *testing.T) {
 	now := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
 	auth.now = func() time.Time { return now }
 
-	cookie, exp, err := auth.IssueSessionCookie("remote", true)
+	cookie, exp, err := auth.IssueSessionCookie("remote")
 	if err != nil {
 		t.Fatalf("IssueSessionCookie: %v", err)
 	}
@@ -148,6 +148,10 @@ func TestSessionCookieSignVerifyTamperExpiryAndRevokeAll(t *testing.T) {
 	}
 	if !exp.Equal(now.Add(SessionTTL)) {
 		t.Fatalf("exp = %v, want %v", exp, now.Add(SessionTTL))
+	}
+	cleared := auth.ClearSessionCookie()
+	if !cleared.HttpOnly || !cleared.Secure || cleared.MaxAge != -1 {
+		t.Fatalf("unexpected clear cookie attributes: %+v", cleared)
 	}
 
 	// Valid cookie verifies cleanly.
@@ -180,18 +184,34 @@ func TestSessionCookieSignVerifyTamperExpiryAndRevokeAll(t *testing.T) {
 		t.Fatal("expected expired cookie to be rejected")
 	}
 
-	// Reset clock, issue fresh cookie + pairing, then RevokeAll invalidates both.
+	// Reset clock, issue fresh cookie + pairing, then RevokeAll invalidates both
+	// and notifies active revocation watchers.
 	now = time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
-	freshCookie, _, err := auth.IssueSessionCookie("local", false)
+	freshCookie, _, err := auth.IssueSessionCookie("local")
 	if err != nil {
 		t.Fatalf("IssueSessionCookie fresh: %v", err)
 	}
-	pendingPair, err := auth.GeneratePairing("http://127.0.0.1:7777")
+	if !freshCookie.Secure {
+		t.Fatal("expected local session cookie to have Secure=true")
+	}
+	pendingPair, err := auth.GeneratePairing("http://localhost:7777")
 	if err != nil {
 		t.Fatalf("GeneratePairing pending: %v", err)
 	}
+	revCh := auth.RevocationNotify()
 	if err := auth.RevokeAll(); err != nil {
 		t.Fatalf("RevokeAll: %v", err)
+	}
+	select {
+	case <-revCh:
+	default:
+		t.Fatal("expected RevocationNotify channel to be closed on RevokeAll")
+	}
+	nextRevCh := auth.RevocationNotify()
+	select {
+	case <-nextRevCh:
+		t.Fatal("expected replacement RevocationNotify channel to remain open")
+	default:
 	}
 
 	reqRevoked := httptest.NewRequest(http.MethodGet, "/api/workspaces", nil)
@@ -201,5 +221,19 @@ func TestSessionCookieSignVerifyTamperExpiryAndRevokeAll(t *testing.T) {
 	}
 	if ok, _ := auth.RedeemPairing("127.0.0.1:1234", pendingPair.Token); ok {
 		t.Fatal("expected pending pairing code to be cleared by RevokeAll")
+	}
+}
+
+func TestNormalizeClientIPPreservesPrefixedKeys(t *testing.T) {
+	t.Parallel()
+
+	if got := normalizeClientIP("ts:alice@example.com"); got != "ts:alice@example.com" {
+		t.Fatalf("normalizeClientIP(ts) = %q", got)
+	}
+	if got := normalizeClientIP("xff:100.64.0.5"); got != "xff:100.64.0.5" {
+		t.Fatalf("normalizeClientIP(xff) = %q", got)
+	}
+	if got := normalizeClientIP("127.0.0.1:45678"); got != "127.0.0.1" {
+		t.Fatalf("normalizeClientIP(host:port) = %q", got)
 	}
 }

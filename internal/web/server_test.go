@@ -195,7 +195,7 @@ func newTestServer(t *testing.T, svc Service, optsMut func(*Options)) (*Server, 
 	editors := true
 	opts := Options{
 		Service:          svc,
-		LocalURL:         "http://127.0.0.1:7777",
+		LocalURL:         "http://localhost:7777",
 		EditorsAvailable: &editors,
 		SSEKeepalive:     25 * time.Millisecond,
 		StaticFS: fstest.MapFS{
@@ -211,7 +211,7 @@ func newTestServer(t *testing.T, svc Service, optsMut func(*Options)) (*Server, 
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}
-	cookie, _, err := srv.Auth().IssueSessionCookie("local", false)
+	cookie, _, err := srv.Auth().IssueSessionCookie("local")
 	if err != nil {
 		t.Fatalf("IssueSessionCookie: %v", err)
 	}
@@ -224,7 +224,7 @@ func doReq(srv *Server, method, target, body string, cookie *http.Cookie, header
 		bodyReader = strings.NewReader(body)
 	}
 	req := httptest.NewRequest(method, target, bodyReader)
-	req.Host = "127.0.0.1:7777"
+	req.Host = "localhost:7777"
 	if cookie != nil {
 		req.AddCookie(cookie)
 	}
@@ -291,7 +291,7 @@ func TestSecurityHeadersCSRFOriginAuthAndReadOnly(t *testing.T) {
 	// 5. Matching Origin + CSRF header succeeds.
 	rec = doReq(srv, http.MethodPost, "/api/workspaces/demo/stop", "", cookie, map[string]string{
 		"X-Dotdev-CSRF": "1",
-		"Origin":        "http://127.0.0.1:7777",
+		"Origin":        "http://localhost:7777",
 	})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST with valid CSRF + Origin = %d, want 200 (body: %s)", rec.Code, rec.Body.String())
@@ -318,7 +318,7 @@ func TestSecurityHeadersCSRFOriginAuthAndReadOnly(t *testing.T) {
 	}
 
 	// /api/auth/pair is allowed in read-only mode.
-	pair, err := roSrv.Auth().GeneratePairing("http://127.0.0.1:7777")
+	pair, err := roSrv.Auth().GeneratePairing("http://localhost:7777")
 	if err != nil {
 		t.Fatalf("GeneratePairing: %v", err)
 	}
@@ -344,7 +344,6 @@ func TestAuthEndpointsFlow(t *testing.T) {
 	svc := &mockService{}
 	srv, _ := newTestServer(t, svc, func(o *Options) {
 		o.RemoteURL = "https://mac.tailnet.ts.net:8445"
-		o.SecureCookies = true
 	})
 
 	pair, err := srv.Auth().GeneratePairing("https://mac.tailnet.ts.net:8445")
@@ -677,7 +676,7 @@ func TestSPAFallbackAndAPI404(t *testing.T) {
 		t.Fatalf("NewServer with embedded dist: %v", err)
 	}
 	rec = doReq(defaultSrv, http.MethodGet, "/", "", nil, nil)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "dotdev Mission Control") {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Mission Control") {
 		t.Fatalf("embedded index.html = %d body=%q", rec.Code, rec.Body.String())
 	}
 
@@ -767,7 +766,365 @@ func TestHandlerErrorPathsAndRateLimitHTTP(t *testing.T) {
 
 	// Pair-code without RemoteURL uses LocalURL.
 	rec = doReq(srv, http.MethodPost, "/api/auth/pair-code", "", cookie, csrf)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "http://127.0.0.1:7777/login#code=") {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "http://localhost:7777/login#code=") {
 		t.Fatalf("pair-code local = %d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestHostIsolationRedirectAndAPIReject(t *testing.T) {
+	t.Parallel()
+
+	svc := &mockService{}
+	srv, _ := newTestServer(t, svc, nil)
+	pair, err := srv.Auth().GeneratePairing("http://localhost:7777")
+	if err != nil {
+		t.Fatalf("GeneratePairing: %v", err)
+	}
+
+	// Safe GET on 127.0.0.1:<port> redirects with 308 Permanent Redirect to localhost.
+	req := httptest.NewRequest(http.MethodGet, "/workspaces/demo?tab=logs", nil)
+	req.Host = "127.0.0.1:7777"
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusPermanentRedirect {
+		t.Fatalf("GET 127.0.0.1 status = %d, want 308", rec.Code)
+	}
+	if got := rec.Header().Get("Location"); got != "http://localhost:7777/workspaces/demo?tab=logs" {
+		t.Fatalf("Location = %q, want http://localhost:7777/workspaces/demo?tab=logs", got)
+	}
+
+	// Safe HEAD on bare 127.0.0.1 also redirects with 308.
+	req = httptest.NewRequest(http.MethodHead, "/", nil)
+	req.Host = "127.0.0.1"
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusPermanentRedirect || rec.Header().Get("Location") != "http://localhost:7777/" {
+		t.Fatalf("HEAD 127.0.0.1 = (%d, %q)", rec.Code, rec.Header().Get("Location"))
+	}
+
+	// GET API call on 127.0.0.1 is rejected with 403.
+	req = httptest.NewRequest(http.MethodGet, "/api/auth/me", nil)
+	req.Host = "127.0.0.1:7777"
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "localhost") {
+		t.Fatalf("GET /api/auth/me on 127.0.0.1 = %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// POST /api/auth/pair on 127.0.0.1 is rejected with 403 and NEVER issues dotdev_session.
+	req = httptest.NewRequest(http.MethodPost, "/api/auth/pair", strings.NewReader(`{"code":"`+pair.ShortCode+`"}`))
+	req.Host = "127.0.0.1:7777"
+	req.Header.Set("X-Dotdev-CSRF", "1")
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("POST /api/auth/pair on 127.0.0.1 = %d, want 403", rec.Code)
+	}
+	if len(rec.Result().Cookies()) != 0 {
+		t.Fatalf("expected no session cookie on 127.0.0.1, got %+v", rec.Result().Cookies())
+	}
+}
+
+func TestLogsStreamCancelledOnRevokeAllAndSessionExpiry(t *testing.T) {
+	t.Parallel()
+
+	t.Run("revoke-all cancels active stream", func(t *testing.T) {
+		started := make(chan struct{})
+		canceled := make(chan struct{})
+		svc := &mockService{
+			logsFn: func(ctx context.Context, _ LogsStreamOptions, stdout, _ io.Writer) error {
+				_, _ = io.WriteString(stdout, "initial line\n")
+				close(started)
+				<-ctx.Done()
+				close(canceled)
+				return ctx.Err()
+			},
+		}
+		srv, cookie := newTestServer(t, svc, nil)
+
+		done := make(chan struct{})
+		req := httptest.NewRequest(http.MethodGet, "/api/logs/stream?workspace=demo", nil)
+		req.Host = "localhost:7777"
+		req.AddCookie(cookie)
+		rec := httptest.NewRecorder()
+		go func() {
+			defer close(done)
+			srv.Handler().ServeHTTP(rec, req)
+		}()
+
+		select {
+		case <-started:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for log stream to start")
+		}
+
+		if err := srv.Auth().RevokeAll(); err != nil {
+			t.Fatalf("RevokeAll: %v", err)
+		}
+
+		select {
+		case <-canceled:
+		case <-time.After(2 * time.Second):
+			t.Fatal("expected RevokeAll to cancel active /api/logs/stream")
+		}
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("expected /api/logs/stream handler to exit after RevokeAll")
+		}
+	})
+
+	t.Run("session expiry cancels active stream", func(t *testing.T) {
+		started := make(chan struct{})
+		canceled := make(chan struct{})
+		svc := &mockService{
+			logsFn: func(ctx context.Context, _ LogsStreamOptions, _, _ io.Writer) error {
+				close(started)
+				<-ctx.Done()
+				close(canceled)
+				return ctx.Err()
+			},
+		}
+		auth, err := NewAuthManager()
+		if err != nil {
+			t.Fatalf("NewAuthManager: %v", err)
+		}
+		// Issue a cookie expiring ~1s from now (ExpiresAt has 1-second Unix resolution).
+		auth.now = func() time.Time { return time.Now().UTC().Truncate(time.Second).Add(-SessionTTL + 2*time.Second) }
+		shortCookie, _, err := auth.IssueSessionCookie("local")
+		if err != nil {
+			t.Fatalf("IssueSessionCookie: %v", err)
+		}
+		auth.now = time.Now
+
+		srv, _ := newTestServer(t, svc, func(o *Options) {
+			o.Auth = auth
+		})
+
+		done := make(chan struct{})
+		req := httptest.NewRequest(http.MethodGet, "/api/logs/stream?workspace=demo", nil)
+		req.Host = "localhost:7777"
+		req.AddCookie(shortCookie)
+		rec := httptest.NewRecorder()
+		go func() {
+			defer close(done)
+			srv.Handler().ServeHTTP(rec, req)
+		}()
+
+		select {
+		case <-started:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for expiring stream to start")
+		}
+		select {
+		case <-canceled:
+		case <-time.After(3 * time.Second):
+			t.Fatal("expected session deadline to cancel active /api/logs/stream")
+		}
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("expected /api/logs/stream handler to exit on expiry")
+		}
+	})
+}
+
+func TestPairingRateLimitTrustedProxyMetadata(t *testing.T) {
+	t.Parallel()
+
+	// 1. With --remote enabled and loopback proxy RemoteAddr, rate-limit keys
+	// isolate independent Tailscale users and X-Forwarded-For clients.
+	remoteSrv, _ := newTestServer(t, &mockService{}, func(o *Options) {
+		o.RemoteURL = "https://mac.tailnet.ts.net:8445"
+	})
+	pair, err := remoteSrv.Auth().GeneratePairing("https://mac.tailnet.ts.net:8445")
+	if err != nil {
+		t.Fatalf("GeneratePairing: %v", err)
+	}
+
+	sendPair := func(srv *Server, remoteAddr, code string, headers map[string]string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/auth/pair", strings.NewReader(`{"code":"`+code+`"}`))
+		req.Host = "localhost:7777"
+		req.RemoteAddr = remoteAddr
+		req.Header.Set("X-Dotdev-CSRF", "1")
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+
+	for i := 0; i < RateLimitMaxAttempts; i++ {
+		rec := sendPair(remoteSrv, "127.0.0.1:40000", "BAD-CODE", map[string]string{
+			"Tailscale-User-Login": "alice@example.com",
+		})
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("alice attempt %d = %d, want 401", i+1, rec.Code)
+		}
+	}
+	// Alice is now rate-limited.
+	if rec := sendPair(remoteSrv, "127.0.0.1:40001", pair.ShortCode, map[string]string{
+		"Tailscale-User-Login": "alice@example.com",
+	}); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("alice 6th attempt = %d, want 429", rec.Code)
+	}
+	// Bob (via same loopback proxy) is NOT rate-limited and can redeem.
+	if rec := sendPair(remoteSrv, "127.0.0.1:40002", pair.ShortCode, map[string]string{
+		"Tailscale-User-Login": "bob@example.com",
+	}); rec.Code != http.StatusOK {
+		t.Fatalf("bob attempt = %d, want 200 (body: %s)", rec.Code, rec.Body.String())
+	}
+
+	// X-Forwarded-For fallback isolates independent client IPs.
+	for i := 0; i < RateLimitMaxAttempts; i++ {
+		rec := sendPair(remoteSrv, "[::1]:50000", "BAD-CODE", map[string]string{
+			"X-Forwarded-For": "100.64.0.10, 127.0.0.1",
+		})
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("xff client A attempt %d = %d, want 401", i+1, rec.Code)
+		}
+	}
+	if rec := sendPair(remoteSrv, "[::1]:50001", "BAD-CODE", map[string]string{
+		"X-Forwarded-For": "100.64.0.10, 127.0.0.1",
+	}); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("xff client A 6th attempt = %d, want 429", rec.Code)
+	}
+	if rec := sendPair(remoteSrv, "[::1]:50002", "BAD-CODE", map[string]string{
+		"X-Forwarded-For": "100.64.0.11",
+	}); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("xff client B should not be rate-limited: got %d, want 401", rec.Code)
+	}
+
+	// 2. Without --remote, proxy headers are ignored and RemoteAddr is used.
+	localSrv, _ := newTestServer(t, &mockService{}, nil)
+	for i := 0; i < RateLimitMaxAttempts; i++ {
+		rec := sendPair(localSrv, "127.0.0.1:60000", "BAD-CODE", map[string]string{
+			"Tailscale-User-Login": fmt.Sprintf("spoof-%d@example.com", i),
+			"X-Forwarded-For":      fmt.Sprintf("100.64.1.%d", i),
+		})
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("local spoof attempt %d = %d, want 401", i+1, rec.Code)
+		}
+	}
+	if rec := sendPair(localSrv, "127.0.0.1:60001", "BAD-CODE", map[string]string{
+		"Tailscale-User-Login": "another-spoof@example.com",
+	}); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("local mode must ignore forged proxy headers and rate-limit by RemoteAddr: got %d, want 429", rec.Code)
+	}
+}
+
+func TestRevokeAllGeneratesReplacementPairingAndCallsOnRevoke(t *testing.T) {
+	t.Parallel()
+
+	var gotPairing *PairingCode
+	srv, cookie := newTestServer(t, &mockService{}, func(o *Options) {
+		o.OnRevoke = func(p PairingCode) {
+			cp := p
+			gotPairing = &cp
+		}
+	})
+
+	rec := doReq(srv, http.MethodPost, "/api/auth/revoke-all", "", cookie, map[string]string{
+		"X-Dotdev-CSRF": "1",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/auth/revoke-all = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if gotPairing == nil || gotPairing.ShortCode == "" || !strings.HasPrefix(gotPairing.URL, "http://localhost:7777/login#code=") {
+		t.Fatalf("expected OnRevoke to receive replacement pairing code, got %+v", gotPairing)
+	}
+
+	// Replacement pairing code can immediately be redeemed.
+	rec = doReq(srv, http.MethodPost, "/api/auth/pair", `{"code":"`+gotPairing.ShortCode+`"}`, nil, map[string]string{
+		"X-Dotdev-CSRF": "1",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("redeem replacement pairing code = %d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestStartAndRebuildDetachOnClientDisconnect(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name   string
+		path   string
+		accept string
+	}{
+		{name: "sse start", path: "/api/workspaces/demo/start", accept: "text/event-stream"},
+		{name: "sse rebuild", path: "/api/workspaces/demo/rebuild", accept: "text/event-stream"},
+		{name: "json start", path: "/api/workspaces/demo/start", accept: "application/json"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			started := make(chan struct{})
+			proceed := make(chan struct{})
+			actionDone := make(chan error, 1)
+
+			actionFn := func(ctx context.Context, _ string, out io.Writer) error {
+				_, _ = io.WriteString(out, "step 1\n")
+				close(started)
+				<-proceed
+				// Verify server-owned context was NOT cancelled when the HTTP client detached.
+				if ctx.Err() != nil {
+					actionDone <- ctx.Err()
+					return ctx.Err()
+				}
+				_, _ = io.WriteString(out, "step 2 after detach\n")
+				actionDone <- nil
+				return nil
+			}
+
+			svc := &mockService{
+				startFn:   actionFn,
+				rebuildFn: actionFn,
+			}
+			baseCtx, cancelBase := context.WithCancel(context.Background())
+			defer cancelBase()
+
+			srv, cookie := newTestServer(t, svc, func(o *Options) {
+				o.BaseContext = baseCtx
+			})
+
+			reqCtx, cancelReq := context.WithCancel(context.Background())
+			req := httptest.NewRequest(http.MethodPost, tc.path, nil).WithContext(reqCtx)
+			req.Host = "localhost:7777"
+			req.AddCookie(cookie)
+			req.Header.Set("X-Dotdev-CSRF", "1")
+			req.Header.Set("Accept", tc.accept)
+
+			handlerDone := make(chan struct{})
+			rec := httptest.NewRecorder()
+			go func() {
+				defer close(handlerDone)
+				srv.Handler().ServeHTTP(rec, req)
+			}()
+
+			select {
+			case <-started:
+			case <-time.After(2 * time.Second):
+				t.Fatal("timed out waiting for action to start")
+			}
+
+			// Simulate HTTP client disconnect ("Close & Detach").
+			cancelReq()
+
+			select {
+			case <-handlerDone:
+			case <-time.After(2 * time.Second):
+				t.Fatal("expected HTTP handler to return promptly after client disconnect")
+			}
+
+			// Allow the detached background action to finish and assert its ctx stayed alive.
+			close(proceed)
+			select {
+			case err := <-actionDone:
+				if err != nil {
+					t.Fatalf("background action should not be cancelled on client disconnect, got err=%v", err)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("timed out waiting for detached action to complete")
+			}
+		})
 	}
 }

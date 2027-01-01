@@ -3,8 +3,10 @@ package web
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"dotdev/internal/openshell"
@@ -144,6 +146,9 @@ network:
 	if prof.Username != "Test User" || prof.Email != "test@example.com" || prof.HasSigningKey {
 		t.Fatalf("unexpected profile: %+v", prof)
 	}
+	if len(prof.Warnings) == 0 {
+		t.Fatal("expected per-workspace warning when openshell is unavailable during git identity sync")
+	}
 	if _, err := svc.UpdateGitIdentity(ctx, "", ""); !errors.Is(err, ErrInvalidInput) {
 		t.Fatalf("empty UpdateGitIdentity = %v, want ErrInvalidInput", err)
 	}
@@ -161,6 +166,9 @@ network:
 	settings, err = svc.UpdateSettings(ctx, UpdateSettingsRequest{AllowRegistries: &allowReg})
 	if err != nil || !settings.AllowRegistries {
 		t.Fatalf("UpdateSettings = (%+v, %v)", settings, err)
+	}
+	if len(settings.Warnings) == 0 {
+		t.Fatal("expected per-workspace live policy sync warning when openshell is unavailable")
 	}
 
 	settings, err = svc.AddAllowHost(ctx, "api.nuget.org")
@@ -190,6 +198,75 @@ network:
 	for _, h := range settings.AllowHosts {
 		if h.Host == "api.nuget.org" {
 			t.Fatal("expected api.nuget.org to be removed")
+		}
+	}
+}
+
+func TestDefaultServiceConcurrentMutations(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+
+	svc := NewDefaultService()
+	ctx := context.Background()
+
+	const workers = 6
+	var wg sync.WaitGroup
+	errCh := make(chan error, workers*2)
+
+	for i := 0; i < workers; i++ {
+		idx := i
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			host := fmt.Sprintf("host-%d.example.com", idx)
+			if _, err := svc.AddAllowHost(ctx, host); err != nil {
+				errCh <- err
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			wsName := fmt.Sprintf("ws-%d", idx)
+			if err := svc.mutateState(func(reg *state.Registry) error {
+				return reg.Upsert(state.Entry{
+					Name:   wsName,
+					Path:   filepath.Join(tmpHome, wsName),
+					Status: state.StatusRunning,
+				})
+			}); err != nil {
+				errCh <- err
+			}
+		}()
+	}
+
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatalf("concurrent mutation error: %v", err)
+	}
+
+	cfg, err := openshell.LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	hostSet := make(map[string]bool, len(cfg.AllowHosts))
+	for _, h := range cfg.AllowHosts {
+		hostSet[h] = true
+	}
+	for i := 0; i < workers; i++ {
+		want := fmt.Sprintf("host-%d.example.com", i)
+		if !hostSet[want] {
+			t.Fatalf("lost concurrent allow_host update %q in %v", want, cfg.AllowHosts)
+		}
+	}
+
+	reg, err := state.Load()
+	if err != nil {
+		t.Fatalf("state.Load: %v", err)
+	}
+	for i := 0; i < workers; i++ {
+		want := fmt.Sprintf("ws-%d", i)
+		if _, ok := reg.Get(want); !ok {
+			t.Fatalf("lost concurrent state update %q", want)
 		}
 	}
 }
