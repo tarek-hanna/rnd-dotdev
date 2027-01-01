@@ -10,6 +10,8 @@ import type {
   PortItem,
   PortsResponse,
   ProfileResponse,
+  RevokeSessionResponse,
+  SessionsResponse,
   SettingsResponse,
   StopAllResponse,
   SystemInfoResponse,
@@ -171,6 +173,22 @@ export const api = {
     });
   },
 
+  async listSessions(signal?: AbortSignal): Promise<SessionsResponse> {
+    const res = await apiRequest<SessionsResponse>("/api/auth/sessions", { signal });
+    return {
+      sessions: res.sessions ?? [],
+    };
+  },
+
+  revokeSession(id: string): Promise<RevokeSessionResponse> {
+    return apiRequest<RevokeSessionResponse>(
+      `/api/auth/sessions/${encodeURIComponent(id)}`,
+      {
+        method: "DELETE",
+      },
+    );
+  },
+
   // System
   async getSystemInfo(signal?: AbortSignal): Promise<SystemInfoResponse> {
     const info = await apiRequest<SystemInfoResponse>("/api/system/info", { signal });
@@ -264,15 +282,23 @@ export const api = {
   },
 
   // Profile
-  getProfile(signal?: AbortSignal): Promise<ProfileResponse> {
-    return apiRequest<ProfileResponse>("/api/profile", { signal });
+  async getProfile(signal?: AbortSignal): Promise<ProfileResponse> {
+    const res = await apiRequest<ProfileResponse>("/api/profile", { signal });
+    return {
+      ...res,
+      sessions: res.sessions ?? [],
+    };
   },
 
-  updateGitProfile(payload: UpdateGitProfileRequest): Promise<UpdateGitProfileResponse> {
-    return apiRequest<UpdateGitProfileResponse>("/api/profile/git", {
+  async updateGitProfile(payload: UpdateGitProfileRequest): Promise<UpdateGitProfileResponse> {
+    const res = await apiRequest<UpdateGitProfileResponse>("/api/profile/git", {
       method: "PUT",
       body: payload,
     });
+    return {
+      ...res,
+      sessions: res.sessions ?? [],
+    };
   },
 
   // Settings

@@ -103,12 +103,14 @@ code and short code on startup; press Ctrl+C to stop and clean up Tailscale Serv
 				}
 			}
 
+			sessionsPath, _ := openshell.WebSessionsPath()
 			srv, err := web.NewServer(web.Options{
-				Service:     web.NewDefaultService(),
-				ReadOnly:    readOnlyFlag,
-				LocalURL:    localURL,
-				RemoteURL:   remoteURL,
-				BaseContext: ctx,
+				Service:      web.NewDefaultService(),
+				SessionsPath: sessionsPath,
+				ReadOnly:     readOnlyFlag,
+				LocalURL:     localURL,
+				RemoteURL:    remoteURL,
+				BaseContext:  ctx,
 				OnRevoke: func(newPairing web.PairingCode) {
 					printRevokePairing(cmd.OutOrStdout(), newPairing)
 				},

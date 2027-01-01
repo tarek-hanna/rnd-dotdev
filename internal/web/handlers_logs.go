@@ -38,15 +38,28 @@ func (s *Server) handleLogsStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Subscribe to revocation notifications before verifying the session again
-	// so a concurrent RevokeAll cannot slip between auth middleware and streaming.
+	claims := sessionClaimsFromContext(r.Context())
+
+	// Subscribe to both global and per-session revocation notifications before
+	// re-verifying the session so a concurrent RevokeAll or RevokeSession cannot
+	// slip between auth middleware and streaming.
 	revCh := s.auth.RevocationNotify()
-	if _, ok := s.auth.VerifySession(r); !ok {
+	var sessRevCh <-chan struct{}
+	if claims != nil && claims.SessionID != "" {
+		sessRevCh = s.auth.SessionRevocationNotify(claims.SessionID)
+	}
+	verifiedClaims, ok := s.auth.VerifySession(r)
+	if !ok {
 		writeJSONError(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
+	if claims == nil {
+		claims = verifiedClaims
+		if claims.SessionID != "" {
+			sessRevCh = s.auth.SessionRevocationNotify(claims.SessionID)
+		}
+	}
 
-	claims := sessionClaimsFromContext(r.Context())
 	var (
 		streamCtx    context.Context
 		cancelStream context.CancelFunc
@@ -68,6 +81,8 @@ func (s *Server) handleLogsStream(w http.ResponseWriter, r *http.Request) {
 		defer wg.Done()
 		select {
 		case <-revCh:
+			cancelStream()
+		case <-sessRevCh:
 			cancelStream()
 		case <-streamCtx.Done():
 		case <-done:

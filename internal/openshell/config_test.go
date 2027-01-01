@@ -501,3 +501,18 @@ func TestAddRemoveAllowHost(t *testing.T) {
 		t.Fatal("expected error for invalid host URL")
 	}
 }
+
+func TestWebSessionsPath(t *testing.T) {
+	got, err := WebSessionsPath()
+	if err != nil {
+		t.Fatalf("WebSessionsPath: %v", err)
+	}
+	dir, err := ConfigDir()
+	if err != nil {
+		t.Fatalf("ConfigDir: %v", err)
+	}
+	want := filepath.Join(dir, "sessions.json")
+	if got != want {
+		t.Fatalf("WebSessionsPath() = %q, want %q", got, want)
+	}
+}
