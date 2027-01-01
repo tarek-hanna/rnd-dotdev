@@ -230,7 +230,9 @@ func newStopCmd() *cobra.Command {
 						errs = append(errs, fmt.Errorf("stop workspace %q: %w", e.Name, err))
 						continue
 					}
-					stopWorkspaceForwards(ctx, globCfg, e.Name, cmd.OutOrStdout())
+					if fwdErr := stopWorkspaceForwards(ctx, globCfg, e.Name, cmd.OutOrStdout()); fwdErr != nil {
+						errs = append(errs, fmt.Errorf("stop forwards for workspace %q: %w", e.Name, fwdErr))
+					}
 					if entry, ok := reg.Get(e.Name); ok {
 						entry.Status = state.StatusStopped
 						_ = reg.Upsert(*entry)
@@ -251,7 +253,9 @@ func newStopCmd() *cobra.Command {
 			if err := ws.Client.StopSandbox(ctx); err != nil {
 				return err
 			}
-			stopWorkspaceForwards(ctx, ws.GlobCfg, ws.Name, cmd.OutOrStdout())
+			if fwdErr := stopWorkspaceForwards(ctx, ws.GlobCfg, ws.Name, cmd.OutOrStdout()); fwdErr != nil {
+				return fwdErr
+			}
 			_ = ws.GlobCfg.Save()
 			if reg, err := state.Load(); err == nil {
 				if e, ok := reg.Get(ws.Name); ok {
@@ -523,7 +527,9 @@ func newDeleteCmd() *cobra.Command {
 			}
 			if len(ws.GlobCfg.Remotes) > 0 || len(ws.GlobCfg.Forwards) > 0 {
 				stopWorkspaceRemotes(ctx, ws.GlobCfg, ws.Name, cmd.OutOrStdout())
-				stopWorkspaceForwards(ctx, ws.GlobCfg, ws.Name, cmd.OutOrStdout())
+				if fwdErr := stopWorkspaceForwards(ctx, ws.GlobCfg, ws.Name, cmd.OutOrStdout()); fwdErr != nil {
+					fmt.Fprintf(cmd.ErrOrStderr(), "Warning: %v\n", fwdErr)
+				}
 				_ = ws.GlobCfg.Save()
 			}
 			if managedSSH, err := openshell.ManagedSSHConfigPath(); err == nil {

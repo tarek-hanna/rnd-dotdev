@@ -44,12 +44,14 @@ type ForwardEntry struct {
 	UpdatedAt   time.Time `json:"updated_at"`
 }
 
-// ParsePortMapping parses a port spec (`<port>` or `<hostPort>:<sandboxPort>`)
-// into a validated loopback-only PortMapping. Non-loopback host prefixes are rejected.
+// ParsePortMapping parses a port spec (`<port>` or `<port>:<port>`)
+// into a validated loopback-only PortMapping. Non-loopback host prefixes and
+// unequal host:sandbox remappings are rejected because OpenShell's `forward`
+// currently binds the same port on both host (127.0.0.1) and sandbox.
 func ParsePortMapping(raw string) (PortMapping, error) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
-		return PortMapping{}, fmt.Errorf("port mapping cannot be empty (expected <port> or <host>:<sandbox>)")
+		return PortMapping{}, fmt.Errorf("port mapping cannot be empty (expected <port>)")
 	}
 	parts := strings.Split(s, ":")
 	switch len(parts) {
@@ -68,9 +70,12 @@ func ParsePortMapping(raw string) (PortMapping, error) {
 		if err != nil {
 			return PortMapping{}, fmt.Errorf("invalid sandbox port in %q: %w", raw, err)
 		}
+		if hp != sp {
+			return PortMapping{}, fmt.Errorf("unsupported port remapping %q: OpenShell `forward` only supports matching host and sandbox ports (127.0.0.1:<port>)", raw)
+		}
 		return PortMapping{HostPort: hp, SandboxPort: sp}, nil
 	default:
-		return PortMapping{}, fmt.Errorf("invalid port mapping %q: expected <port> or <host>:<sandbox> (bound strictly to 127.0.0.1)", raw)
+		return PortMapping{}, fmt.Errorf("invalid port mapping %q: expected <port> (bound strictly to 127.0.0.1)", raw)
 	}
 }
 
@@ -210,17 +215,17 @@ func (c *Client) StartForward(ctx context.Context, port int) error {
 	return c.StartForwardMapping(ctx, PortMapping{HostPort: port, SandboxPort: port})
 }
 
-// StartForwardMapping starts a background loopback-only forward (`127.0.0.1:<hostPort>` -> `<sandboxPort>`)
+// StartForwardMapping starts a background loopback-only forward (`127.0.0.1:<port>`)
 // to the sandbox. If a stale forward already occupies the host port, it stops the stale forward and retries once.
 func (c *Client) StartForwardMapping(ctx context.Context, m PortMapping) error {
+	if m.HostPort != m.SandboxPort {
+		return fmt.Errorf("unsupported port remapping %s: OpenShell `forward` only supports matching host and sandbox ports (127.0.0.1:<port>)", m.String())
+	}
 	bin, err := LookPath()
 	if err != nil {
 		return err
 	}
 	spec := fmt.Sprintf("127.0.0.1:%d", m.HostPort)
-	if m.HostPort != m.SandboxPort {
-		spec = fmt.Sprintf("127.0.0.1:%d:%d", m.HostPort, m.SandboxPort)
-	}
 	// Redirect output to a temp file instead of a bytes.Buffer pipe because
 	// `openshell forward start -d` spawns a background daemon that may inherit
 	// stdout/stderr FDs, which would cause exec.Cmd.Run() to block forever on pipe EOF.

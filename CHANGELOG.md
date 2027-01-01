@@ -8,7 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
-- `dotdev expose` command (`<port|host:sandbox...>`, `list`, `stop [--all]`) and declarative `network.ports` in `.dotdev.yml` for loopback-only (`127.0.0.1`) port forwarding, started on `dotdev start`/`rebuild` (fails if binding fails), stopped on `stop`/`delete`, and displayed in `dotdev list` and `dotdev status`.
+- `dotdev expose` command (`<port...>`, `list`, `stop [--all]`) and declarative `network.ports` in `.dotdev.yml` for loopback-only (`127.0.0.1`) port forwarding, started on `dotdev start`/`rebuild` (fails if binding fails), stopped on `stop`/`delete`, and displayed in `dotdev list` and `dotdev status`.
 - `dotdev logs` wrapper over `openshell logs` (`-w`, `--lines`, `--tail`, `--since`, `--source`, `--level`).
 - Secret redaction in `setCredentialScoped` error output so echoed provider values are never printed.
 - `dotdev config add-host <host>` and `dotdev config remove-host <host>` to manage global `allow_hosts` incrementally (with live policy lint and push across running workspaces).

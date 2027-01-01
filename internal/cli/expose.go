@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"sort"
@@ -72,43 +73,54 @@ func startWorkspacePorts(ctx context.Context, ws *resolvedWorkspace) error {
 			Source:      "config",
 			UpdatedAt:   time.Now().UTC(),
 		}
+		if err := ws.GlobCfg.Save(); err != nil {
+			return fmt.Errorf("save port forward %s for workspace %q: %w", m.String(), ws.Name, err)
+		}
 	}
-	return ws.GlobCfg.Save()
+	return nil
 }
 
-func stopWorkspaceForwards(ctx context.Context, globCfg *openshell.Config, wsName string, out io.Writer) {
+func stopWorkspaceForwards(ctx context.Context, globCfg *openshell.Config, wsName string, out io.Writer) error {
 	if globCfg == nil || len(globCfg.Forwards) == 0 {
-		return
+		return nil
 	}
 	fwds := workspaceForwards(globCfg, wsName)
 	if len(fwds) == 0 {
-		return
+		return nil
 	}
 	wsCfg := globCfg.ForWorkspace(wsName, "", nil, false, nil)
 	client := openshell.NewClient(wsCfg)
+	var errs []error
 	for _, f := range fwds {
-		_ = client.StopForward(ctx, f.HostPort)
+		if err := client.StopForward(ctx, f.HostPort); err != nil {
+			errs = append(errs, fmt.Errorf("stop port forward 127.0.0.1:%d for %s: %w", f.HostPort, wsCfg.SandboxName, err))
+			continue
+		}
 		delete(globCfg.Forwards, forwardKeyFor(wsName, f.HostPort))
+		if saveErr := globCfg.Save(); saveErr != nil {
+			errs = append(errs, fmt.Errorf("save after stopping port forward 127.0.0.1:%d for %s: %w", f.HostPort, wsCfg.SandboxName, saveErr))
+		}
 		if out != nil {
 			fmt.Fprintf(out, "Stopped port forward 127.0.0.1:%d -> %s:%d.\n", f.HostPort, wsCfg.SandboxName, f.SandboxPort)
 		}
 	}
+	return errors.Join(errs...)
 }
 
 func newExposeCmd() *cobra.Command {
 	var nameFlag string
 	cmd := &cobra.Command{
-		Use:   "expose [port|host:sandbox...]",
+		Use:   "expose [port...]",
 		Short: "Forward sandbox port(s) to 127.0.0.1 on the host",
 		Long: `Forwards one or more ports from a workspace sandbox strictly to 127.0.0.1
-on your Mac via 'openshell forward'. Accepts <port> (same host and sandbox port)
-or <host>:<sandbox>. Persistent ports can also be declared under network.ports in .dotdev.yml.`,
+on your Mac via 'openshell forward'. OpenShell currently supports matching host
+and sandbox ports (<port>). Persistent ports can also be declared under network.ports in .dotdev.yml.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 0 {
 				_ = cmd.Help()
 				return &exitError{
 					code: 2,
-					err:  fmt.Errorf("specify `list` or pass a port mapping (e.g. `dotdev expose 4200` or `dotdev expose 6060:3000`)"),
+					err:  fmt.Errorf("specify `list` or pass a port (e.g. `dotdev expose 4200` or `dotdev expose 4200 6060`)"),
 				}
 			}
 			ctx := cmd.Context()
@@ -143,9 +155,12 @@ or <host>:<sandbox>. Persistent ports can also be declared under network.ports i
 					Source:      "ad-hoc",
 					UpdatedAt:   time.Now().UTC(),
 				}
+				if err := ws.GlobCfg.Save(); err != nil {
+					return fmt.Errorf("save port forward %s for workspace %q: %w", m.String(), ws.Name, err)
+				}
 				fmt.Fprintf(out, "Forwarded http://127.0.0.1:%d -> %s:%d\n", m.HostPort, ws.WSCfg.SandboxName, m.SandboxPort)
 			}
-			return ws.GlobCfg.Save()
+			return nil
 		},
 	}
 	cmd.Flags().StringVarP(&nameFlag, "workspace", "w", "", "Workspace name")
@@ -207,21 +222,30 @@ func newExposeStopCmd() *cobra.Command {
 					fmt.Fprintf(cmd.OutOrStdout(), "No exposed ports for workspace %q.\n", ws.Name)
 					return nil
 				}
-				stopWorkspaceForwards(ctx, ws.GlobCfg, ws.Name, cmd.OutOrStdout())
-				return ws.GlobCfg.Save()
+				return stopWorkspaceForwards(ctx, ws.GlobCfg, ws.Name, cmd.OutOrStdout())
 			}
+			// Validate all port arguments before tearing down any forward.
+			ports := make([]int, 0, len(args))
 			for _, raw := range args {
 				p, err := strconv.Atoi(strings.TrimSpace(raw))
 				if err != nil || p < 1 || p > 65535 {
 					return &exitError{code: 2, err: fmt.Errorf("invalid host port %q (must be an integer between 1 and 65535)", raw)}
 				}
+				ports = append(ports, p)
+			}
+			var errs []error
+			for _, p := range ports {
 				if err := ws.Client.StopForward(ctx, p); err != nil {
-					return err
+					errs = append(errs, err)
+					continue
 				}
 				delete(ws.GlobCfg.Forwards, forwardKeyFor(ws.Name, p))
+				if saveErr := ws.GlobCfg.Save(); saveErr != nil {
+					errs = append(errs, fmt.Errorf("save after stopping port forward 127.0.0.1:%d for %s: %w", p, ws.WSCfg.SandboxName, saveErr))
+				}
 				fmt.Fprintf(cmd.OutOrStdout(), "Stopped port forward 127.0.0.1:%d for %s.\n", p, ws.WSCfg.SandboxName)
 			}
-			return ws.GlobCfg.Save()
+			return errors.Join(errs...)
 		},
 	}
 	cmd.Flags().StringVarP(&nameFlag, "workspace", "w", "", "Workspace name")

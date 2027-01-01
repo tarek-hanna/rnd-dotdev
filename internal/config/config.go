@@ -85,11 +85,11 @@ func validatePortSpecs(specs []string) error {
 	for _, raw := range specs {
 		s := strings.TrimSpace(raw)
 		if s == "" {
-			return fmt.Errorf("port mapping cannot be empty (expected <port> or <host>:<sandbox>)")
+			return fmt.Errorf("port mapping cannot be empty (expected <port>)")
 		}
 		parts := strings.Split(s, ":")
 		if len(parts) > 2 {
-			return fmt.Errorf("invalid port mapping %q: expected <port> or <host>:<sandbox> (bound strictly to 127.0.0.1)", raw)
+			return fmt.Errorf("invalid port mapping %q: expected <port> (bound strictly to 127.0.0.1)", raw)
 		}
 		hostPort, err := strconv.Atoi(strings.TrimSpace(parts[0]))
 		if err != nil || hostPort < 1 || hostPort > 65535 {
@@ -99,6 +99,9 @@ func validatePortSpecs(specs []string) error {
 			sandboxPort, err := strconv.Atoi(strings.TrimSpace(parts[1]))
 			if err != nil || sandboxPort < 1 || sandboxPort > 65535 {
 				return fmt.Errorf("invalid sandbox port in %q: must be an integer between 1 and 65535", raw)
+			}
+			if hostPort != sandboxPort {
+				return fmt.Errorf("unsupported port remapping %q: OpenShell `forward` only supports matching host and sandbox ports (127.0.0.1:<port>)", raw)
 			}
 		}
 		if prev, exists := seen[hostPort]; exists {
@@ -140,11 +143,11 @@ network:
     # - /home/agent/.local/bin/uv
     # - /home/agent/.local/go/bin/go
     # - /home/agent/.dotnet/dotnet
-  # Loopback-only host-to-sandbox port forwards (127.0.0.1:<host>:<sandbox>).
+  # Loopback-only host-to-sandbox port forwards (127.0.0.1:<port>).
   # Started automatically on `+"`dotdev start`"+` / `+"`dotdev rebuild`"+` and stopped on `+"`stop`"+` / `+"`delete`"+`.
   ports: []
     # - "4200"
-    # - "6060:3000"
+    # - "6060"
 
 # OpenShell provider NAMES only (never raw secret values).
 # Omit or leave empty to attach all registered --global providers.

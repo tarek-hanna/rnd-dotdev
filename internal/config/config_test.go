@@ -31,7 +31,7 @@ network:
     - /home/agent/.local/go/bin/go
   ports:
     - "4200"
-    - "6060:3000"
+    - "6060:6060"
 creds:
   global:
     - OPENROUTER_API_KEY
@@ -72,7 +72,8 @@ func TestLoadConfigValidation(t *testing.T) {
 		{"port non-numeric", "network:\n  ports:\n    - \"vite\"\n"},
 		{"port out of range", "network:\n  ports:\n    - \"70000\"\n"},
 		{"port non-loopback prefix", "network:\n  ports:\n    - \"0.0.0.0:4200:4200\"\n"},
-		{"port duplicate host", "network:\n  ports:\n    - \"4200\"\n    - \"4200:3000\"\n"},
+		{"port unequal remapping", "network:\n  ports:\n    - \"6060:3000\"\n"},
+		{"port duplicate host", "network:\n  ports:\n    - \"4200\"\n    - \"4200:4200\"\n"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
