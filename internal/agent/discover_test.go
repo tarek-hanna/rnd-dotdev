@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -21,6 +22,7 @@ type discoverFakeProc struct {
 	errW *io.PipeWriter
 
 	writeMu sync.Mutex
+	stopped chan struct{}
 	done    chan struct{}
 	once    sync.Once
 
@@ -63,6 +65,7 @@ func newDiscoverFakeProc(opts discoverFakeOpts) *discoverFakeProc {
 		s2cW:             s2cW,
 		errR:             errR,
 		errW:             errW,
+		stopped:          make(chan struct{}),
 		done:             make(chan struct{}),
 		opts:             opts,
 		onListInvoked:    opts.onListInvoked,
@@ -83,6 +86,7 @@ func (p *discoverFakeProc) Wait() error {
 func (p *discoverFakeProc) Kill() error {
 	p.once.Do(func() {
 		p.killed.Store(true)
+		close(p.stopped)
 		_ = p.c2sW.Close()
 		_ = p.c2sR.Close()
 		_ = p.s2cW.Close()
@@ -151,6 +155,8 @@ func (p *discoverFakeProc) serve() {
 			if p.waitBeforeReturn != nil {
 				select {
 				case <-p.waitBeforeReturn:
+				case <-p.stopped:
+					return
 				case <-p.done:
 					return
 				}
@@ -590,4 +596,323 @@ func TestLaunchSessionResumeDeduplicationAndLoadParams(t *testing.T) {
 	if len(spawner.snapshot()) != 2 {
 		t.Fatalf("expected 2 total spawns after archive+reopen, got %d", len(spawner.snapshot()))
 	}
+}
+
+func TestDiscoverSessionsRespectsCapacityLimits(t *testing.T) {
+	t.Parallel()
+
+	t.Run("WorkspaceCapFull", func(t *testing.T) {
+		t.Parallel()
+		spawner := &discoverFakeSpawner{
+			spawnFn: func(workspace, workdir string, argv []string) (*discoverFakeProc, error) {
+				return newDiscoverFakeProc(discoverFakeOpts{
+					nativeID: "nat-cap-ws",
+					sessions: []map[string]any{{"sessionId": "s1"}},
+				}), nil
+			},
+		}
+		mgr, err := NewManager(ManagerOptions{
+			BaseDir:         t.TempDir(),
+			Spawner:         spawner,
+			MaxPerWorkspace: 1,
+			MaxGlobal:       4,
+			IdleTimeout:     -1,
+		})
+		if err != nil {
+			t.Fatalf("NewManager: %v", err)
+		}
+		t.Cleanup(mgr.CloseAll)
+
+		// Fill the workspace cap with 1 live session.
+		if _, err := mgr.LaunchSession(context.Background(), "demo", LaunchRequest{Agent: "opencode"}); err != nil {
+			t.Fatalf("LaunchSession: %v", err)
+		}
+		spawnsBefore := len(spawner.snapshot())
+
+		res, err := mgr.DiscoverSessions(context.Background(), "demo", "")
+		if err != nil {
+			t.Fatalf("DiscoverSessions: %v", err)
+		}
+		if len(res.Sessions) != 0 {
+			t.Fatalf("expected 0 discovered sessions when workspace cap full, got %d", len(res.Sessions))
+		}
+		if got := len(spawner.snapshot()) - spawnsBefore; got != 0 {
+			t.Fatalf("expected 0 discovery spawns when workspace cap full, got %d", got)
+		}
+		for _, kind := range AllAgentKinds() {
+			msg := res.Errors[string(kind)]
+			if !strings.Contains(msg, ErrLimitReached.Error()) {
+				t.Fatalf("expected limit reached error for %s, got %q", kind, msg)
+			}
+		}
+	})
+
+	t.Run("GlobalCapFull", func(t *testing.T) {
+		t.Parallel()
+		spawner := &discoverFakeSpawner{
+			spawnFn: func(workspace, workdir string, argv []string) (*discoverFakeProc, error) {
+				return newDiscoverFakeProc(discoverFakeOpts{
+					nativeID: "nat-cap-global",
+					sessions: []map[string]any{{"sessionId": "s1"}},
+				}), nil
+			},
+		}
+		mgr, err := NewManager(ManagerOptions{
+			BaseDir:         t.TempDir(),
+			Spawner:         spawner,
+			MaxPerWorkspace: 4,
+			MaxGlobal:       1,
+			IdleTimeout:     -1,
+		})
+		if err != nil {
+			t.Fatalf("NewManager: %v", err)
+		}
+		t.Cleanup(mgr.CloseAll)
+
+		// Fill global cap from another workspace.
+		if _, err := mgr.LaunchSession(context.Background(), "other", LaunchRequest{Agent: "opencode"}); err != nil {
+			t.Fatalf("LaunchSession other: %v", err)
+		}
+		spawnsBefore := len(spawner.snapshot())
+
+		res, err := mgr.DiscoverSessions(context.Background(), "demo", "")
+		if err != nil {
+			t.Fatalf("DiscoverSessions: %v", err)
+		}
+		if got := len(spawner.snapshot()) - spawnsBefore; got != 0 {
+			t.Fatalf("expected 0 discovery spawns when global cap full, got %d", got)
+		}
+		for _, kind := range AllAgentKinds() {
+			msg := res.Errors[string(kind)]
+			if !strings.Contains(msg, ErrLimitReached.Error()) {
+				t.Fatalf("expected global limit reached error for %s, got %q", kind, msg)
+			}
+		}
+	})
+
+	t.Run("PartialCapEnforcedAndSlotsReleased", func(t *testing.T) {
+		t.Parallel()
+		var arrived atomic.Int32
+		twoArrived := make(chan struct{})
+		release := make(chan struct{})
+
+		spawner := &discoverFakeSpawner{
+			spawnFn: func(workspace, workdir string, argv []string) (*discoverFakeProc, error) {
+				return newDiscoverFakeProc(discoverFakeOpts{
+					nativeID: "nat-partial",
+					sessions: []map[string]any{{"sessionId": "s-" + argv[0]}},
+					onListInvoked: func() {
+						if arrived.Add(1) == 2 {
+							close(twoArrived)
+						}
+					},
+					blockList: release,
+				}), nil
+			},
+		}
+		mgr, err := NewManager(ManagerOptions{
+			BaseDir:         t.TempDir(),
+			Spawner:         spawner,
+			MaxPerWorkspace: 2,
+			MaxGlobal:       4,
+			IdleTimeout:     -1,
+		})
+		if err != nil {
+			t.Fatalf("NewManager: %v", err)
+		}
+		t.Cleanup(mgr.CloseAll)
+
+		type discoverOut struct {
+			res DiscoverResult
+			err error
+		}
+		outCh := make(chan discoverOut, 1)
+		go func() {
+			res, err := mgr.DiscoverSessions(context.Background(), "demo", "")
+			outCh <- discoverOut{res: res, err: err}
+		}()
+
+		select {
+		case <-twoArrived:
+		case <-time.After(3 * time.Second):
+			close(release)
+			t.Fatal("timed out waiting for 2 discovery processes to reach session/list")
+		}
+
+		// Give the 3rd goroutine time to attempt slot reservation while 2 slots are held.
+		time.Sleep(30 * time.Millisecond)
+		if got := len(spawner.snapshot()); got != 2 {
+			close(release)
+			t.Fatalf("expected at most 2 concurrent discovery spawns under cap=2, got %d", got)
+		}
+
+		close(release)
+		out := <-outCh
+		if out.err != nil {
+			t.Fatalf("DiscoverSessions: %v", out.err)
+		}
+		if len(out.res.Sessions) != 2 || len(out.res.Errors) != 1 {
+			t.Fatalf("expected 2 succeeded and 1 capacity error, got sessions=%d errors=%+v", len(out.res.Sessions), out.res.Errors)
+		}
+		for _, msg := range out.res.Errors {
+			if !strings.Contains(msg, ErrLimitReached.Error()) {
+				t.Fatalf("expected capacity error, got %q", msg)
+			}
+		}
+
+		// Verify all discovery slots were released after reaping so launching 2 live sessions succeeds.
+		if _, err := mgr.LaunchSession(context.Background(), "demo", LaunchRequest{Agent: "opencode"}); err != nil {
+			t.Fatalf("LaunchSession 1 after discovery: %v", err)
+		}
+		if _, err := mgr.LaunchSession(context.Background(), "demo", LaunchRequest{Agent: "agy"}); err != nil {
+			t.Fatalf("LaunchSession 2 after discovery: %v", err)
+		}
+	})
+}
+
+func TestDiscoverSessionsCancelledByCloseWorkspaceAndCloseAll(t *testing.T) {
+	t.Parallel()
+
+	t.Run("CloseWorkspace", func(t *testing.T) {
+		t.Parallel()
+		listStarted := make(chan struct{})
+		neverRelease := make(chan struct{})
+		var listOnce sync.Once
+
+		spawner := &discoverFakeSpawner{
+			spawnFn: func(workspace, workdir string, argv []string) (*discoverFakeProc, error) {
+				return newDiscoverFakeProc(discoverFakeOpts{
+					sessions: []map[string]any{{"sessionId": "s1"}},
+					onListInvoked: func() {
+						listOnce.Do(func() { close(listStarted) })
+					},
+					blockList: neverRelease,
+				}), nil
+			},
+		}
+		mgr, err := NewManager(ManagerOptions{
+			BaseDir:         t.TempDir(),
+			Spawner:         spawner,
+			MaxPerWorkspace: 1,
+			IdleTimeout:     -1,
+		})
+		if err != nil {
+			t.Fatalf("NewManager: %v", err)
+		}
+		t.Cleanup(mgr.CloseAll)
+
+		type discoverOut struct {
+			res DiscoverResult
+			err error
+		}
+		outCh := make(chan discoverOut, 1)
+		go func() {
+			res, err := mgr.DiscoverSessions(context.Background(), "demo", AgentOpenCode)
+			outCh <- discoverOut{res: res, err: err}
+		}()
+
+		select {
+		case <-listStarted:
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for slow discovery to start")
+		}
+
+		mgr.CloseWorkspace("demo")
+
+		select {
+		case out := <-outCh:
+			if out.err != nil {
+				t.Fatalf("DiscoverSessions unexpected top-level err: %v", out.err)
+			}
+			if out.res.Errors["opencode"] == "" {
+				t.Fatalf("expected opencode discovery error after CloseWorkspace, got %+v", out.res)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("DiscoverSessions did not abort promptly on CloseWorkspace")
+		}
+
+		recs := spawner.snapshot()
+		if len(recs) != 1 || !recs[0].proc.killed.Load() {
+			t.Fatalf("expected slow discovery process to be killed on CloseWorkspace, got %+v", recs)
+		}
+
+		// Capacity slot must be released so another launch in "demo" succeeds immediately.
+		if _, err := mgr.LaunchSession(context.Background(), "demo", LaunchRequest{Agent: "opencode"}); err != nil {
+			t.Fatalf("expected capacity slot released after cancelled discovery, got %v", err)
+		}
+	})
+
+	t.Run("CloseAll", func(t *testing.T) {
+		t.Parallel()
+		listStarted := make(chan struct{})
+		neverRelease := make(chan struct{})
+		var listOnce sync.Once
+
+		spawner := &discoverFakeSpawner{
+			spawnFn: func(workspace, workdir string, argv []string) (*discoverFakeProc, error) {
+				return newDiscoverFakeProc(discoverFakeOpts{
+					sessions: []map[string]any{{"sessionId": "s1"}},
+					onListInvoked: func() {
+						listOnce.Do(func() { close(listStarted) })
+					},
+					blockList: neverRelease,
+				}), nil
+			},
+		}
+		mgr, err := NewManager(ManagerOptions{
+			BaseDir:     t.TempDir(),
+			Spawner:     spawner,
+			IdleTimeout: -1,
+		})
+		if err != nil {
+			t.Fatalf("NewManager: %v", err)
+		}
+
+		type discoverOut struct {
+			res DiscoverResult
+			err error
+		}
+		outCh := make(chan discoverOut, 1)
+		go func() {
+			res, err := mgr.DiscoverSessions(context.Background(), "demo", AgentAgy)
+			outCh <- discoverOut{res: res, err: err}
+		}()
+
+		select {
+		case <-listStarted:
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for slow discovery to start")
+		}
+
+		mgr.CloseAll()
+
+		select {
+		case out := <-outCh:
+			if out.err != nil {
+				t.Fatalf("DiscoverSessions unexpected top-level err: %v", out.err)
+			}
+			if out.res.Errors["agy"] == "" {
+				t.Fatalf("expected agy discovery error after CloseAll, got %+v", out.res)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("DiscoverSessions did not abort promptly on CloseAll")
+		}
+
+		recs := spawner.snapshot()
+		if len(recs) != 1 || !recs[0].proc.killed.Load() {
+			t.Fatalf("expected slow discovery process to be killed on CloseAll")
+		}
+
+		// Discovery after CloseAll must fail without spawning.
+		resAfter, err := mgr.DiscoverSessions(context.Background(), "demo", AgentAgy)
+		if err != nil {
+			t.Fatalf("DiscoverSessions after CloseAll top-level err: %v", err)
+		}
+		if !strings.Contains(resAfter.Errors["agy"], "closed") {
+			t.Fatalf("expected manager closed error after CloseAll, got %+v", resAfter.Errors)
+		}
+		if len(spawner.snapshot()) != 1 {
+			t.Fatalf("expected no spawn after CloseAll, got %d spawns", len(spawner.snapshot()))
+		}
+	})
 }

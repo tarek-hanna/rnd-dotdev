@@ -223,6 +223,11 @@ type fleetSub struct {
 	once sync.Once
 }
 
+type discoverCancelEntry struct {
+	workspace string
+	cancel    context.CancelFunc
+}
+
 type turnAccumulator struct {
 	turnID           string
 	startedAt        time.Time
@@ -293,6 +298,7 @@ type Manager struct {
 	sessions            map[string]*sessionRuntime // key: workspace + "/" + id
 	startingTotal       int
 	startingByWorkspace map[string]int
+	discoverCancels     map[uint64]discoverCancelEntry
 	fleetSubs           map[uint64]*fleetSub
 	nextSubID           atomic.Uint64
 	closed              bool
@@ -346,6 +352,7 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 		initTimeout:         initTimeout,
 		sessions:            make(map[string]*sessionRuntime),
 		startingByWorkspace: make(map[string]int),
+		discoverCancels:     make(map[uint64]discoverCancelEntry),
 		fleetSubs:           make(map[uint64]*fleetSub),
 		reaperStop:          make(chan struct{}),
 		reaperDone:          make(chan struct{}),
@@ -1510,6 +1517,19 @@ func (m *Manager) SubscribeFleet() (<-chan FleetEvent, func()) {
 		close(sub.ch)
 		return sub.ch, func() {}
 	}
+	pendingAttention := 0
+	for _, rt := range m.sessions {
+		rt.mu.Lock()
+		if rt.summary.Status.NeedsAttention() {
+			pendingAttention++
+		}
+		rt.mu.Unlock()
+	}
+	sub.ch <- FleetEvent{
+		Type:                  "fleet.snapshot",
+		Timestamp:             time.Now().UTC(),
+		PendingAttentionCount: pendingAttention,
+	}
 	m.fleetSubs[subID] = sub
 	m.mu.Unlock()
 
@@ -1524,9 +1544,10 @@ func (m *Manager) SubscribeFleet() (<-chan FleetEvent, func()) {
 	return sub.ch, unsub
 }
 
-// CloseWorkspace stops and reaps all live ACP child processes belonging to workspace.
+// CloseWorkspace stops and reaps all live ACP child processes belonging to workspace,
+// and cancels any in-flight discovery subprocesses for workspace.
 func (m *Manager) CloseWorkspace(workspace string) {
-	m.mu.RLock()
+	m.mu.Lock()
 	var targets []*sessionRuntime
 	for _, rt := range m.sessions {
 		rt.mu.Lock()
@@ -1536,14 +1557,25 @@ func (m *Manager) CloseWorkspace(workspace string) {
 			targets = append(targets, rt)
 		}
 	}
-	m.mu.RUnlock()
+	var discoverCancels []context.CancelFunc
+	for id, entry := range m.discoverCancels {
+		if entry.workspace == workspace {
+			discoverCancels = append(discoverCancels, entry.cancel)
+			delete(m.discoverCancels, id)
+		}
+	}
+	m.mu.Unlock()
 
+	for _, cancel := range discoverCancels {
+		cancel()
+	}
 	for _, rt := range targets {
 		m.stopRuntime(rt)
 	}
 }
 
-// CloseAll cleanly cancels and reaps all running ACP child processes and closes subscribers.
+// CloseAll cleanly cancels and reaps all running ACP child processes, cancels in-flight
+// discovery subprocesses, and closes subscribers.
 func (m *Manager) CloseAll() {
 	m.closeOnce.Do(func() {
 		close(m.reaperStop)
@@ -1555,10 +1587,18 @@ func (m *Manager) CloseAll() {
 		for _, rt := range m.sessions {
 			targets = append(targets, rt)
 		}
+		discoverCancels := make([]context.CancelFunc, 0, len(m.discoverCancels))
+		for id, entry := range m.discoverCancels {
+			discoverCancels = append(discoverCancels, entry.cancel)
+			delete(m.discoverCancels, id)
+		}
 		fleetSubs := m.fleetSubs
 		m.fleetSubs = make(map[uint64]*fleetSub)
 		m.mu.Unlock()
 
+		for _, cancel := range discoverCancels {
+			cancel()
+		}
 		for _, rt := range targets {
 			m.stopRuntime(rt)
 			rt.mu.Lock()
@@ -1583,10 +1623,7 @@ func (m *Manager) stopRuntime(rt *sessionRuntime) {
 	client := rt.client
 	proc := rt.proc
 	procDone := rt.procDone
-	rt.procCancel = nil
 	rt.client = nil
-	rt.proc = nil
-	rt.procDone = nil
 	rt.mu.Unlock()
 
 	if cancel != nil {
@@ -1603,6 +1640,15 @@ func (m *Manager) stopRuntime(rt *sessionRuntime) {
 	}
 	if client != nil {
 		client.Wait()
+	}
+	if proc != nil {
+		rt.mu.Lock()
+		if rt.proc == proc {
+			rt.proc = nil
+			rt.procCancel = nil
+			rt.procDone = nil
+		}
+		rt.mu.Unlock()
 	}
 	rt.wg.Wait()
 
@@ -2207,9 +2253,44 @@ func (m *Manager) handleTransportClose(rt *sessionRuntime, readErr error) {
 		return
 	}
 	client := rt.client
+	proc := rt.proc
+	procCancel := rt.procCancel
+	procDone := rt.procDone
 	rt.client = nil
-	rt.proc = nil
-	rt.procCancel = nil
+
+	var reap func()
+	if proc != nil || procCancel != nil || procDone != nil || client != nil {
+		rt.wg.Add(1)
+		reap = func() {
+			go func() {
+				defer rt.wg.Done()
+				if procCancel != nil {
+					procCancel()
+				}
+				if client != nil {
+					_ = client.Close()
+				}
+				if proc != nil {
+					_ = proc.Kill()
+				}
+				if procDone != nil {
+					<-procDone
+				}
+				if client != nil {
+					client.Wait()
+				}
+				if proc != nil {
+					rt.mu.Lock()
+					if rt.proc == proc {
+						rt.proc = nil
+						rt.procCancel = nil
+						rt.procDone = nil
+					}
+					rt.mu.Unlock()
+				}
+			}()
+		}
+	}
 
 	now := time.Now().UTC()
 	rt.summary.PendingApprovals = 0
@@ -2219,12 +2300,18 @@ func (m *Manager) handleTransportClose(rt *sessionRuntime, readErr error) {
 
 	if rt.summary.Status == StatusArchived {
 		rt.mu.Unlock()
+		if reap != nil {
+			reap()
+		}
 		return
 	}
 
 	if rt.activeTurn != nil {
 		// runPromptTurn will observe the closed transport, finalize the turn, and emit the failure event.
 		rt.mu.Unlock()
+		if reap != nil {
+			reap()
+		}
 		return
 	}
 
@@ -2267,6 +2354,10 @@ func (m *Manager) handleTransportClose(rt *sessionRuntime, readErr error) {
 	_ = m.store.UpsertSession(cloneSummary(rt.summary))
 	sumCopy := cloneSummary(rt.summary)
 	rt.mu.Unlock()
+
+	if reap != nil {
+		reap()
+	}
 
 	m.broadcastFleet("session.updated", &sumCopy)
 }
@@ -2496,17 +2587,26 @@ func (m *Manager) recomputeWaitingStatusLocked(rt *sessionRuntime, turnID string
 	}
 }
 
-func (m *Manager) emitEventLocked(rt *sessionRuntime, eventType, turnID string, data map[string]any) {
-	rt.seq++
+func (m *Manager) emitEventLocked(rt *sessionRuntime, eventType, turnID string, data map[string]any) error {
+	nextSeq := rt.seq + 1
 	ev := capEventPayload(NormalizedEvent{
-		Seq:       rt.seq,
+		Seq:       nextSeq,
 		Type:      eventType,
 		Timestamp: time.Now().UTC(),
 		TurnID:    turnID,
 		Data:      data,
 	}, MaxEventPayloadBytes)
 
-	_ = m.store.AppendEvent(rt.summary.Workspace, rt.summary.ID, ev)
+	if err := m.store.AppendEvent(rt.summary.Workspace, rt.summary.ID, ev); err != nil {
+		rt.summary.LastError = fmt.Sprintf("persist journal event %s: %v", eventType, err)
+		rt.summary.UpdatedAt = time.Now().UTC()
+		for subID, sub := range rt.subs {
+			delete(rt.subs, subID)
+			sub.once.Do(func() { close(sub.ch) })
+		}
+		return err
+	}
+	rt.seq = nextSeq
 
 	for subID, sub := range rt.subs {
 		select {
@@ -2518,6 +2618,7 @@ func (m *Manager) emitEventLocked(rt *sessionRuntime, eventType, turnID string, 
 			sub.once.Do(func() { close(sub.ch) })
 		}
 	}
+	return nil
 }
 
 func (m *Manager) broadcastFleet(eventType string, sum *SessionSummary) {

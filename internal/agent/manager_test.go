@@ -805,11 +805,19 @@ func TestManagerFullLifecycleReloadAndMetrics(t *testing.T) {
 	}
 	select {
 	case fe := <-fleetCh:
+		if fe.Type != "fleet.snapshot" || fe.PendingAttentionCount != 0 {
+			t.Fatalf("expected initial fleet.snapshot with 0 pending attention, got %+v", fe)
+		}
+	default:
+		t.Fatalf("expected initial fleet.snapshot event")
+	}
+	select {
+	case fe := <-fleetCh:
 		if fe.Workspace != "demo" {
 			t.Fatalf("unexpected fleet event: %+v", fe)
 		}
 	default:
-		t.Fatalf("expected at least one fleet event")
+		t.Fatalf("expected at least one workspace fleet event")
 	}
 
 	// Close first manager and reload from disk in a fresh Manager!
@@ -1503,14 +1511,20 @@ func TestManagerSuppressReplayOnReattachAndAllowInitialImport(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LaunchSession import: %v", err)
 	}
-	var importedReplayCount int
+	var importedReplayCount, importedUserCount int
 	for _, ev := range imported.Events {
 		if ev.Type == EventMessageDelta || ev.Type == EventMessageComplete || ev.Type == EventToolStart || ev.Type == EventToolDone {
 			importedReplayCount++
 		}
+		if ev.Type == EventMessageComplete && ev.Data["role"] == "user" && ev.Data["text"] == "Replayed user message" {
+			importedUserCount++
+		}
 	}
 	if importedReplayCount != 5 {
 		t.Fatalf("expected 5 imported replay events on initial load (seq==0), got %d: %+v", importedReplayCount, imported.Events)
+	}
+	if importedUserCount != 1 {
+		t.Fatalf("expected initial CLI session import to preserve replayed user_message_chunk, got %d", importedUserCount)
 	}
 
 	// 2. Reattach to the existing session (rt.seq > 0): replay events MUST be suppressed!
@@ -1527,7 +1541,7 @@ func TestManagerSuppressReplayOnReattachAndAllowInitialImport(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetSession after reattach: %v", err)
 	}
-	var replayedToolStarts, replayedAssistant int
+	var replayedToolStarts, replayedAssistant, replayedUser int
 	for _, ev := range after.Events {
 		if ev.Type == EventToolStart && ev.Data["toolCallId"] == "tc-replay-1" {
 			replayedToolStarts++
@@ -1535,9 +1549,12 @@ func TestManagerSuppressReplayOnReattachAndAllowInitialImport(t *testing.T) {
 		if ev.Type == EventMessageDelta && ev.Data["text"] == "Replayed assistant reply" {
 			replayedAssistant++
 		}
+		if ev.Type == EventMessageComplete && ev.Data["role"] == "user" && ev.Data["text"] == "Replayed user message" {
+			replayedUser++
+		}
 	}
-	if replayedToolStarts != 1 || replayedAssistant != 1 {
-		t.Fatalf("duplicate replay events recorded on reattach: toolStarts=%d assistant=%d", replayedToolStarts, replayedAssistant)
+	if replayedToolStarts != 1 || replayedAssistant != 1 || replayedUser != 1 {
+		t.Fatalf("duplicate replay events recorded on reattach: toolStarts=%d assistant=%d user=%d", replayedToolStarts, replayedAssistant, replayedUser)
 	}
 }
 
@@ -1753,5 +1770,356 @@ func TestManagerCloseWorkspaceClearsPendingAndResetsToIdle(t *testing.T) {
 		if p.Status != StatusIdle || p.PendingApprovals != 0 || p.PendingElicitations != 0 {
 			t.Fatalf("persisted session %s not reset to idle: %+v", p.ID, p)
 		}
+	}
+}
+
+// stubbornACPProcess is a fake Process that completes ACP initialize + session/new,
+// then triggers either an oversized stdout frame or early stdout EOF while refusing
+// to exit until Kill() is explicitly called.
+type stubbornACPProcess struct {
+	c2sR *io.PipeReader
+	c2sW *io.PipeWriter
+	s2cR *io.PipeReader
+	s2cW *io.PipeWriter
+	errR *io.PipeReader
+	errW *io.PipeWriter
+
+	killed  atomic.Bool
+	stopped chan struct{}
+	done    chan struct{}
+	once    sync.Once
+
+	trigger chan struct{}
+	mode    string // "oversized" or "eof"
+}
+
+func newStubbornACPProcess(mode string) *stubbornACPProcess {
+	c2sR, c2sW := io.Pipe()
+	s2cR, s2cW := io.Pipe()
+	errR, errW := io.Pipe()
+	p := &stubbornACPProcess{
+		c2sR:    c2sR,
+		c2sW:    c2sW,
+		s2cR:    s2cR,
+		s2cW:    s2cW,
+		errR:    errR,
+		errW:    errW,
+		stopped: make(chan struct{}),
+		done:    make(chan struct{}),
+		trigger: make(chan struct{}),
+		mode:    mode,
+	}
+	go p.serve()
+	return p
+}
+
+func (p *stubbornACPProcess) Stdin() io.WriteCloser { return p.c2sW }
+func (p *stubbornACPProcess) Stdout() io.Reader     { return p.s2cR }
+func (p *stubbornACPProcess) Stderr() io.Reader     { return p.errR }
+func (p *stubbornACPProcess) Wait() error {
+	<-p.done
+	return nil
+}
+func (p *stubbornACPProcess) Kill() error {
+	p.once.Do(func() {
+		p.killed.Store(true)
+		close(p.stopped)
+		_ = p.c2sW.Close()
+		_ = p.c2sR.Close()
+		_ = p.s2cW.Close()
+		_ = p.errW.Close()
+	})
+	return nil
+}
+
+func (p *stubbornACPProcess) serve() {
+	defer close(p.done)
+	defer p.s2cW.Close()
+	defer p.errW.Close()
+
+	writeJSON := func(v any) {
+		b, _ := json.Marshal(v)
+		_, _ = p.s2cW.Write(append(b, '\n'))
+	}
+
+	scanner := bufio.NewScanner(p.c2sR)
+	scanner.Buffer(make([]byte, 64*1024), MaxScannerBufferBytes)
+	for scanner.Scan() {
+		var msg map[string]any
+		if err := json.Unmarshal(scanner.Bytes(), &msg); err != nil {
+			continue
+		}
+		method, _ := msg["method"].(string)
+		switch method {
+		case "initialize":
+			writeJSON(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      msg["id"],
+				"result": map[string]any{
+					"protocolVersion":   1,
+					"agentCapabilities": map[string]any{"loadSession": true},
+				},
+			})
+		case "session/new":
+			writeJSON(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      msg["id"],
+				"result": map[string]any{
+					"sessionId": "nat-stubborn",
+				},
+			})
+			go func() {
+				select {
+				case <-p.trigger:
+				case <-p.stopped:
+					return
+				}
+				switch p.mode {
+				case "oversized":
+					// Exceed MaxScannerBufferBytes so ACPClient.readLoop exits with bufio.ErrTooLong.
+					oversized := make([]byte, MaxScannerBufferBytes+1024)
+					for i := range oversized {
+						oversized[i] = 'a'
+					}
+					oversized[len(oversized)-1] = '\n'
+					_, _ = p.s2cW.Write(oversized)
+				case "eof":
+					// Close stdout early while keeping the process alive until Kill().
+					_ = p.s2cW.Close()
+				}
+			}()
+		}
+	}
+
+	// Stay alive until explicitly killed!
+	<-p.stopped
+}
+
+type stubbornSpawner struct {
+	mu      sync.Mutex
+	mode    string
+	spawned []*stubbornACPProcess
+}
+
+func (s *stubbornSpawner) Spawn(_ context.Context, _, _ string, _ []string) (Process, error) {
+	p := newStubbornACPProcess(s.mode)
+	s.mu.Lock()
+	s.spawned = append(s.spawned, p)
+	s.mu.Unlock()
+	return p, nil
+}
+
+func TestManagerReapsProcessOnOversizedFrameAndEarlyStdoutEOF(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		mode       string
+		wantStatus SessionStatus
+	}{
+		{name: "OversizedFrame", mode: "oversized", wantStatus: StatusFailed},
+		{name: "EarlyStdoutEOF", mode: "eof", wantStatus: StatusIdle},
+	} {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			spawner := &stubbornSpawner{mode: tc.mode}
+			mgr, err := NewManager(ManagerOptions{
+				BaseDir:     t.TempDir(),
+				Spawner:     spawner,
+				IdleTimeout: -1,
+			})
+			if err != nil {
+				t.Fatalf("NewManager: %v", err)
+			}
+			defer mgr.CloseAll()
+
+			ctx := context.Background()
+			sess, err := mgr.LaunchSession(ctx, "demo", LaunchRequest{Agent: "opencode"})
+			if err != nil {
+				t.Fatalf("LaunchSession: %v", err)
+			}
+
+			spawner.mu.Lock()
+			proc := spawner.spawned[0]
+			spawner.mu.Unlock()
+
+			// Trigger oversized stdout frame / early stdout EOF while process stays alive until Kill().
+			close(proc.trigger)
+
+			// Background reaper launched by handleTransportClose must kill and reap proc promptly.
+			select {
+			case <-proc.done:
+			case <-time.After(3 * time.Second):
+				t.Fatalf("timed out waiting for stubborn process (%s) to be killed and reaped", tc.mode)
+			}
+			if !proc.killed.Load() {
+				t.Fatalf("expected stubborn process (%s) to be killed", tc.mode)
+			}
+
+			rt, err := mgr.lookupSession("demo", sess.ID)
+			if err != nil {
+				t.Fatalf("lookupSession: %v", err)
+			}
+			waitUntil(t, 3*time.Second, "runtime proc cleared and expected status", func() bool {
+				rt.mu.Lock()
+				defer rt.mu.Unlock()
+				return rt.client == nil && rt.proc == nil && rt.summary.Status == tc.wantStatus
+			})
+
+			// CloseWorkspace and ArchiveSession must complete promptly without hanging.
+			done := make(chan struct{})
+			go func() {
+				mgr.CloseWorkspace("demo")
+				_ = mgr.ArchiveSession(ctx, "demo", sess.ID, false)
+				close(done)
+			}()
+			select {
+			case <-done:
+			case <-time.After(3 * time.Second):
+				t.Fatalf("CloseWorkspace/ArchiveSession hung after %s", tc.mode)
+			}
+		})
+	}
+}
+
+func TestManagerSubscribeFleetInitialSnapshot(t *testing.T) {
+	spawner := &fakeSpawner{
+		factory: func(workspace, workdir string, argv []string) *fakeACPProcess {
+			return newFakeACPProcess(fakeServerOpts{
+				nativeID:    "nat-fleet-snap",
+				requirePerm: true,
+			})
+		},
+	}
+	mgr, err := NewManager(ManagerOptions{
+		BaseDir:     t.TempDir(),
+		Spawner:     spawner,
+		IdleTimeout: -1,
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer mgr.CloseAll()
+
+	// Initial subscription before any pending approvals receives snapshot with count 0.
+	ch0, unsub0 := mgr.SubscribeFleet()
+	defer unsub0()
+	select {
+	case ev := <-ch0:
+		if ev.Type != "fleet.snapshot" || ev.PendingAttentionCount != 0 {
+			t.Fatalf("expected initial fleet.snapshot count=0, got %+v", ev)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for initial fleet.snapshot (0)")
+	}
+
+	// Launch a session and trigger waiting_approval.
+	sess, err := mgr.LaunchSession(context.Background(), "demo", LaunchRequest{
+		Agent:  "opencode",
+		Prompt: "Need approval",
+	})
+	if err != nil {
+		t.Fatalf("LaunchSession: %v", err)
+	}
+	waitUntil(t, 3*time.Second, "waiting_approval", func() bool {
+		d, _ := mgr.GetSession("demo", sess.ID, 0)
+		return d != nil && d.Status == StatusWaitingApproval
+	})
+
+	// A fresh fleet subscriber (e.g., after SSE reconnect) must immediately receive
+	// fleet.snapshot with PendingAttentionCount == 1 without waiting for a new event.
+	ch1, unsub1 := mgr.SubscribeFleet()
+	defer unsub1()
+	select {
+	case ev := <-ch1:
+		if ev.Type != "fleet.snapshot" || ev.PendingAttentionCount != 1 {
+			t.Fatalf("expected reconnect fleet.snapshot count=1, got %+v", ev)
+		}
+		if ev.Timestamp.IsZero() {
+			t.Fatalf("expected non-zero snapshot timestamp")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for reconnect fleet.snapshot (1)")
+	}
+}
+
+func TestManagerEmitEventJournalPersistenceFailure(t *testing.T) {
+	spawner := &fakeSpawner{
+		factory: func(workspace, workdir string, argv []string) *fakeACPProcess {
+			return newFakeACPProcess(fakeServerOpts{nativeID: "nat-journal-fail"})
+		},
+	}
+	mgr, err := NewManager(ManagerOptions{
+		BaseDir:     t.TempDir(),
+		Spawner:     spawner,
+		IdleTimeout: -1,
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer mgr.CloseAll()
+
+	sess, err := mgr.LaunchSession(context.Background(), "demo", LaunchRequest{Agent: "opencode"})
+	if err != nil {
+		t.Fatalf("LaunchSession: %v", err)
+	}
+
+	rt, err := mgr.lookupSession("demo", sess.ID)
+	if err != nil {
+		t.Fatalf("lookupSession: %v", err)
+	}
+
+	rt.mu.Lock()
+	seqBefore := rt.seq
+	rt.mu.Unlock()
+
+	evCh, unsub, err := mgr.SubscribeSession("demo", sess.ID, seqBefore)
+	if err != nil {
+		t.Fatalf("SubscribeSession: %v", err)
+	}
+	defer unsub()
+
+	// Replace the journal file with a directory so AppendEvent deterministically fails.
+	jp, err := mgr.store.journalPath("demo", sess.ID)
+	if err != nil {
+		t.Fatalf("journalPath: %v", err)
+	}
+	if err := os.Remove(jp); err != nil {
+		t.Fatalf("remove journal file: %v", err)
+	}
+	if err := os.Mkdir(jp, 0o700); err != nil {
+		t.Fatalf("mkdir at journal path: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(jp) })
+
+	rt.mu.Lock()
+	emitErr := mgr.emitEventLocked(rt, EventMessageDelta, "turn-0001", map[string]any{
+		"role": "assistant",
+		"text": "unpersisted delta",
+	})
+	seqAfter := rt.seq
+	lastErr := rt.summary.LastError
+	remainingSubs := len(rt.subs)
+	rt.mu.Unlock()
+
+	if emitErr == nil {
+		t.Fatal("expected emitEventLocked to return persistence error")
+	}
+	if seqAfter != seqBefore {
+		t.Fatalf("expected rt.seq to stay %d on journal failure, got %d", seqBefore, seqAfter)
+	}
+	if !strings.Contains(lastErr, "persist journal event "+EventMessageDelta) {
+		t.Fatalf("expected LastError to record journal failure, got %q", lastErr)
+	}
+	if remainingSubs != 0 {
+		t.Fatalf("expected all subscribers to be closed and removed on journal failure, got %d", remainingSubs)
+	}
+
+	// Subscriber channel must be closed without receiving any unpersisted event.
+	select {
+	case ev, ok := <-evCh:
+		if ok {
+			t.Fatalf("expected no unpersisted event on subscriber channel, got %+v", ev)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for subscriber channel close on journal failure")
 	}
 }

@@ -15,8 +15,8 @@ export interface LaunchAgentModalProps {
   onCreated: (session: AgentSessionDetail) => void;
 }
 
-function defaultWorkdir(workspace: string): string {
-  return workspace ? `/workspace/projects/${workspace}` : "/workspace/projects";
+function defaultWorkdir(): string {
+  return "/workspace/projects";
 }
 
 function pickInitialWorkspace(workspaces: WorkspaceSummary[], initialWorkspace?: string): string {
@@ -45,10 +45,7 @@ export function LaunchAgentModal({
   );
   const [agent, setAgent] = useState<AgentKind>(initialAgent);
   const [title, setTitle] = useState<string>("");
-  const [workdir, setWorkdir] = useState<string>(() =>
-    defaultWorkdir(pickInitialWorkspace(workspaces, initialWorkspace)),
-  );
-  const [workdirTouched, setWorkdirTouched] = useState<boolean>(false);
+  const [workdir, setWorkdir] = useState<string>(() => defaultWorkdir());
   const [prompt, setPrompt] = useState<string>("");
   const [autoApprove, setAutoApprove] = useState<boolean>(false);
   const [submitting, setSubmitting] = useState<boolean>(false);
@@ -68,8 +65,7 @@ export function LaunchAgentModal({
       setWorkspace(nextWs);
       setAgent(initialAgent);
       setTitle("");
-      setWorkdir(defaultWorkdir(nextWs));
-      setWorkdirTouched(false);
+      setWorkdir(defaultWorkdir());
       setPrompt("");
       setAutoApprove(false);
       setError("");
@@ -80,19 +76,9 @@ export function LaunchAgentModal({
       const nextWs = pickInitialWorkspace(workspaces, initialWorkspace);
       if (nextWs) {
         setWorkspace(nextWs);
-        if (!workdirTouched) {
-          setWorkdir(defaultWorkdir(nextWs));
-        }
       }
     }
-  }, [open, workspaces, initialWorkspace, initialAgent, workspace, workdirTouched]);
-
-  const handleWorkspaceChange = (nextWorkspace: string) => {
-    setWorkspace(nextWorkspace);
-    if (!workdirTouched) {
-      setWorkdir(defaultWorkdir(nextWorkspace));
-    }
-  };
+  }, [open, workspaces, initialWorkspace, initialAgent, workspace]);
 
   const submitSession = async () => {
     if (!workspace.trim()) {
@@ -188,7 +174,7 @@ export function LaunchAgentModal({
             <select
               id="launch-agent-workspace"
               value={workspace}
-              onChange={(event) => handleWorkspaceChange(event.target.value)}
+              onChange={(event) => setWorkspace(event.target.value)}
               disabled={submitting}
               className="mt-1.5 w-full rounded-xl border border-zinc-300 bg-zinc-50 px-3 py-2 text-sm text-zinc-900 focus:border-sky-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
             >
@@ -265,12 +251,9 @@ export function LaunchAgentModal({
               <input
                 id="launch-agent-workdir"
                 type="text"
-                placeholder="/workspace/projects/app"
+                placeholder="/workspace/projects"
                 value={workdir}
-                onChange={(event) => {
-                  setWorkdir(event.target.value);
-                  setWorkdirTouched(true);
-                }}
+                onChange={(event) => setWorkdir(event.target.value)}
                 disabled={submitting}
                 className="mt-1.5 w-full rounded-xl border border-zinc-300 bg-zinc-50 px-3 py-2 font-mono text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-sky-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
               />
