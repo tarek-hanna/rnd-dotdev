@@ -160,6 +160,43 @@ func (s *Server) runStreamableAction(w http.ResponseWriter, r *http.Request, fn 
 		}
 	}
 
+	var (
+		revCh     <-chan struct{}
+		sessRevCh <-chan struct{}
+		expiryCh  <-chan time.Time
+	)
+	claims := sessionClaimsFromContext(r.Context())
+	if s.auth != nil {
+		// Subscribe to both global and per-session revocation notifications before
+		// re-verifying the session so a concurrent revocation cannot slip between
+		// auth middleware and streaming.
+		revCh = s.auth.RevocationNotify()
+		if claims != nil && claims.SessionID != "" {
+			sessRevCh = s.auth.SessionRevocationNotify(claims.SessionID)
+		}
+		verifiedClaims, ok := s.auth.VerifySession(r)
+		if !ok {
+			writeJSONError(w, http.StatusUnauthorized, "authentication required")
+			return
+		}
+		if claims == nil {
+			claims = verifiedClaims
+			if claims.SessionID != "" {
+				sessRevCh = s.auth.SessionRevocationNotify(claims.SessionID)
+			}
+		}
+	}
+	if claims != nil && claims.ExpiresAt > 0 {
+		remaining := time.Until(time.Unix(claims.ExpiresAt, 0))
+		if remaining <= 0 {
+			writeJSONError(w, http.StatusUnauthorized, "authentication required")
+			return
+		}
+		timer := time.NewTimer(remaining)
+		defer timer.Stop()
+		expiryCh = timer.C
+	}
+
 	sse := newSSEWriter(w)
 	sse.startHeaders()
 
@@ -177,6 +214,15 @@ func (s *Server) runStreamableAction(w http.ResponseWriter, r *http.Request, fn 
 	for {
 		select {
 		case <-r.Context().Done():
+			lw.Detach()
+			return
+		case <-revCh:
+			lw.Detach()
+			return
+		case <-sessRevCh:
+			lw.Detach()
+			return
+		case <-expiryCh:
 			lw.Detach()
 			return
 		case line, ok := <-lw.ch:

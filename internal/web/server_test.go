@@ -1396,3 +1396,212 @@ func TestMultiDeviceSessionsListRevokeSSEAndLogout(t *testing.T) {
 		t.Fatalf("replaying logged-out cookie = %d, want 401", rec.Code)
 	}
 }
+
+func TestRebuildSSEDetachesOnSessionRevocationAndExpiry(t *testing.T) {
+	t.Parallel()
+
+	t.Run("revoking session detaches SSE stream while background rebuild completes", func(t *testing.T) {
+		started := make(chan struct{})
+		proceed := make(chan struct{})
+		actionDone := make(chan error, 1)
+
+		svc := &mockService{
+			rebuildFn: func(ctx context.Context, _ string, out io.Writer) error {
+				_, _ = io.WriteString(out, "rebuild step 1\n")
+				close(started)
+				<-proceed
+				if ctx.Err() != nil {
+					actionDone <- ctx.Err()
+					return ctx.Err()
+				}
+				_, _ = io.WriteString(out, "rebuild step 2 after revoke\n")
+				actionDone <- nil
+				return nil
+			},
+		}
+
+		baseCtx, cancelBase := context.WithCancel(context.Background())
+		defer cancelBase()
+		srv, adminCookie := newTestServer(t, svc, func(o *Options) {
+			o.BaseContext = baseCtx
+		})
+		victimCookie, victimRec, err := srv.Auth().IssueSessionCookie("remote", "iPhone · Safari", "alice@example.com")
+		if err != nil {
+			t.Fatalf("IssueSessionCookie: %v", err)
+		}
+
+		handlerDone := make(chan struct{})
+		rec := httptest.NewRecorder()
+		go func() {
+			defer close(handlerDone)
+			req := httptest.NewRequest(http.MethodPost, "/api/workspaces/demo/rebuild", nil)
+			req.Host = "localhost:7777"
+			req.AddCookie(victimCookie)
+			req.Header.Set("X-Dotdev-CSRF", "1")
+			req.Header.Set("Accept", "text/event-stream")
+			srv.Handler().ServeHTTP(rec, req)
+		}()
+
+		select {
+		case <-started:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for rebuild SSE stream to start")
+		}
+
+		// Revoke only the victim session via the API.
+		revRec := doReq(srv, http.MethodDelete, "/api/auth/sessions/"+victimRec.ID, "", adminCookie, map[string]string{
+			"X-Dotdev-CSRF": "1",
+		})
+		if revRec.Code != http.StatusOK {
+			t.Fatalf("DELETE /api/auth/sessions/%s = %d body=%s", victimRec.ID, revRec.Code, revRec.Body.String())
+		}
+
+		// SSE handler must detach and close promptly on revocation.
+		select {
+		case <-handlerDone:
+		case <-time.After(2 * time.Second):
+			t.Fatal("expected rebuild SSE stream to close promptly after session revocation")
+		}
+
+		// Background rebuild must still complete without s.baseCtx cancellation.
+		close(proceed)
+		select {
+		case err := <-actionDone:
+			if err != nil {
+				t.Fatalf("background rebuild should complete after session revocation, got err=%v", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for background rebuild to finish after detach")
+		}
+
+		if strings.Contains(rec.Body.String(), "rebuild step 2 after revoke") {
+			t.Fatalf("revoked SSE stream must not receive output emitted after detach:\n%s", rec.Body.String())
+		}
+	})
+
+	t.Run("revoke-all detaches SSE stream while background rebuild completes", func(t *testing.T) {
+		started := make(chan struct{})
+		proceed := make(chan struct{})
+		actionDone := make(chan error, 1)
+
+		svc := &mockService{
+			rebuildFn: func(ctx context.Context, _ string, out io.Writer) error {
+				_, _ = io.WriteString(out, "rebuild step 1\n")
+				close(started)
+				<-proceed
+				if ctx.Err() != nil {
+					actionDone <- ctx.Err()
+					return ctx.Err()
+				}
+				actionDone <- nil
+				return nil
+			},
+		}
+
+		srv, cookie := newTestServer(t, svc, nil)
+		handlerDone := make(chan struct{})
+		go func() {
+			defer close(handlerDone)
+			req := httptest.NewRequest(http.MethodPost, "/api/workspaces/demo/rebuild", nil)
+			req.Host = "localhost:7777"
+			req.AddCookie(cookie)
+			req.Header.Set("X-Dotdev-CSRF", "1")
+			req.Header.Set("Accept", "text/event-stream")
+			srv.Handler().ServeHTTP(httptest.NewRecorder(), req)
+		}()
+
+		select {
+		case <-started:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for rebuild SSE stream to start")
+		}
+
+		if err := srv.Auth().RevokeAll(); err != nil {
+			t.Fatalf("RevokeAll: %v", err)
+		}
+
+		select {
+		case <-handlerDone:
+		case <-time.After(2 * time.Second):
+			t.Fatal("expected rebuild SSE stream to detach after RevokeAll")
+		}
+
+		close(proceed)
+		select {
+		case err := <-actionDone:
+			if err != nil {
+				t.Fatalf("background rebuild should complete after RevokeAll, got err=%v", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for background rebuild to complete")
+		}
+	})
+
+	t.Run("session expiry detaches SSE stream while background rebuild completes", func(t *testing.T) {
+		started := make(chan struct{})
+		proceed := make(chan struct{})
+		actionDone := make(chan error, 1)
+
+		svc := &mockService{
+			rebuildFn: func(ctx context.Context, _ string, out io.Writer) error {
+				_, _ = io.WriteString(out, "rebuild step 1\n")
+				close(started)
+				<-proceed
+				if ctx.Err() != nil {
+					actionDone <- ctx.Err()
+					return ctx.Err()
+				}
+				actionDone <- nil
+				return nil
+			},
+		}
+
+		auth, err := NewAuthManager()
+		if err != nil {
+			t.Fatalf("NewAuthManager: %v", err)
+		}
+		auth.now = func() time.Time { return time.Now().UTC().Truncate(time.Second).Add(-SessionTTL + 2*time.Second) }
+		shortCookie, _, err := auth.IssueSessionCookie("local", "macOS · Chrome", "")
+		if err != nil {
+			t.Fatalf("IssueSessionCookie: %v", err)
+		}
+		auth.now = time.Now
+
+		srv, _ := newTestServer(t, svc, func(o *Options) {
+			o.Auth = auth
+		})
+
+		handlerDone := make(chan struct{})
+		go func() {
+			defer close(handlerDone)
+			req := httptest.NewRequest(http.MethodPost, "/api/workspaces/demo/rebuild", nil)
+			req.Host = "localhost:7777"
+			req.AddCookie(shortCookie)
+			req.Header.Set("X-Dotdev-CSRF", "1")
+			req.Header.Set("Accept", "text/event-stream")
+			srv.Handler().ServeHTTP(httptest.NewRecorder(), req)
+		}()
+
+		select {
+		case <-started:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for expiring rebuild SSE stream to start")
+		}
+
+		select {
+		case <-handlerDone:
+		case <-time.After(3 * time.Second):
+			t.Fatal("expected rebuild SSE stream to detach on session expiry")
+		}
+
+		close(proceed)
+		select {
+		case err := <-actionDone:
+			if err != nil {
+				t.Fatalf("background rebuild should complete after session expiry, got err=%v", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for background rebuild to complete")
+		}
+	})
+}

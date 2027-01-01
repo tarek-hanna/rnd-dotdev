@@ -373,7 +373,7 @@ export function WorkspaceDetailPage({ workspaceName }: WorkspaceDetailPageProps)
             <input
               type="text"
               aria-label="Ports to expose"
-              placeholder="Expose port(s), e.g. 5173 or 8080:3000"
+              placeholder="Expose port(s), e.g. 4200, 5173"
               value={portInput}
               onChange={(event) => setPortInput(event.target.value)}
               disabled={exposingPorts}

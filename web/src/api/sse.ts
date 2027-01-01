@@ -254,6 +254,8 @@ export function subscribeLogStream(
 
     if (source.readyState === EventSource.CLOSED) {
       handlers.onError("Log stream closed by server");
+    } else if (source.readyState === EventSource.CONNECTING) {
+      handlers.onError("Connection lost — reconnecting...");
     }
   });
 

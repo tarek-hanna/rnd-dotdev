@@ -3,6 +3,7 @@ package openshell
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -40,8 +41,8 @@ func TestGenerateIdentityGitconfig(t *testing.T) {
 	got := GenerateIdentityGitconfig("agent-bot", "bot@example.com")
 	for _, want := range []string{
 		"[user]",
-		"name = agent-bot",
-		"email = bot@example.com",
+		`name = "agent-bot"`,
+		`email = "bot@example.com"`,
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("identity gitconfig missing %q:\n%s", want, got)
@@ -57,8 +58,8 @@ func TestGenerateIdentityGitconfig(t *testing.T) {
 func TestGenerateGitconfig(t *testing.T) {
 	got := GenerateGitconfig("agent-bot", "bot@example.com", "signing_ed25519")
 	for _, want := range []string{
-		"name = agent-bot",
-		"email = bot@example.com",
+		`name = "agent-bot"`,
+		`email = "bot@example.com"`,
 		"signingkey = /workspace/config/ssh/signing_ed25519",
 		"format = ssh",
 		`[gpg "ssh"]`,
@@ -67,6 +68,72 @@ func TestGenerateGitconfig(t *testing.T) {
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("gitconfig missing %q:\n%s", want, got)
+		}
+	}
+}
+
+func TestQuoteGitConfigValueAndSpecialChars(t *testing.T) {
+	cases := []struct {
+		in      string
+		wantRaw string
+		wantGit string
+	}{
+		{
+			in:      "Jane #1",
+			wantRaw: `"Jane #1"`,
+			wantGit: "Jane #1",
+		},
+		{
+			in:      `Jane "The Dev" \ #1`,
+			wantRaw: `"Jane \"The Dev\" \\ #1"`,
+			wantGit: `Jane "The Dev" \ #1`,
+		},
+		{
+			in:      "  Alice\r\n[core]\n\tsshCommand = evil  ",
+			wantRaw: `"Alice[core]	sshCommand = evil"`,
+			wantGit: "Alice[core]\tsshCommand = evil",
+		},
+	}
+
+	gitBin, hasGit := exec.LookPath("git")
+	for _, tc := range cases {
+		if got := quoteGitConfigValue(tc.in); got != tc.wantRaw {
+			t.Errorf("quoteGitConfigValue(%q) = %s, want %s", tc.in, got, tc.wantRaw)
+		}
+
+		for _, rendered := range []string{
+			GenerateIdentityGitconfig(tc.in, `dev+"#1"\x@example.com`),
+			GenerateGitconfig(tc.in, `dev+"#1"\x@example.com`, "signing_ed25519"),
+		} {
+			if strings.Contains(rendered, "\n[core]") {
+				t.Fatalf("gitconfig allowed newline section injection:\n%s", rendered)
+			}
+			if !strings.Contains(rendered, "\tname = "+tc.wantRaw+"\n") {
+				t.Fatalf("gitconfig missing quoted name %s:\n%s", tc.wantRaw, rendered)
+			}
+			if !strings.Contains(rendered, "\temail = "+quoteGitConfigValue(`dev+"#1"\x@example.com`)+"\n") {
+				t.Fatalf("gitconfig missing quoted email:\n%s", rendered)
+			}
+			if hasGit == nil {
+				p := filepath.Join(t.TempDir(), "gitconfig")
+				if err := os.WriteFile(p, []byte(rendered), 0o600); err != nil {
+					t.Fatalf("write temp gitconfig: %v", err)
+				}
+				outName, err := exec.Command(gitBin, "config", "--file", p, "--get", "user.name").Output()
+				if err != nil {
+					t.Fatalf("git config --get user.name failed: %v\ncontent:\n%s", err, rendered)
+				}
+				if gotName := strings.TrimSuffix(string(outName), "\n"); gotName != tc.wantGit {
+					t.Errorf("git parsed user.name = %q, want %q", gotName, tc.wantGit)
+				}
+				outEmail, err := exec.Command(gitBin, "config", "--file", p, "--get", "user.email").Output()
+				if err != nil {
+					t.Fatalf("git config --get user.email failed: %v\ncontent:\n%s", err, rendered)
+				}
+				if gotEmail := strings.TrimSuffix(string(outEmail), "\n"); gotEmail != `dev+"#1"\x@example.com` {
+					t.Errorf("git parsed user.email = %q, want %q", gotEmail, `dev+"#1"\x@example.com`)
+				}
+			}
 		}
 	}
 }
@@ -113,8 +180,8 @@ echo "---END---" >> "` + logFile + `"
 	logStr := string(rawLog)
 	for _, want := range []string{
 		SandboxGitconfigPath,
-		"name = Identity User",
-		"email = id@example.com",
+		`name = "Identity User"`,
+		`email = "id@example.com"`,
 		"ln -sfn \"/workspace/config/gitconfig\" /workspace/.gitconfig",
 		"ln -sfn \"/workspace/config/gitconfig\" /home/agent/.gitconfig",
 	} {
@@ -144,8 +211,8 @@ echo "---END---" >> "` + logFile + `"
 	for _, want := range []string{
 		SandboxSSHDir + "/signing_ed25519",
 		SandboxAllowedSignersPath,
-		"name = Signer User",
-		"email = signer@example.com",
+		`name = "Signer User"`,
+		`email = "signer@example.com"`,
 		"gpgsign = true",
 		"ln -sfn \"/workspace/config/gitconfig\" /workspace/.gitconfig",
 	} {

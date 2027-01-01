@@ -326,13 +326,23 @@ func RemoveSigningKey(dir string) error {
 	return SaveGHConfig(dir, cfg)
 }
 
+// quoteGitConfigValue sanitizes and quotes a gitconfig value so special
+// characters (such as #, ;, quotes, and backslashes) are preserved safely
+// and newlines cannot inject additional gitconfig directives.
+func quoteGitConfigValue(val string) string {
+	cleaned := strings.NewReplacer("\r", "", "\n", "").Replace(val)
+	cleaned = strings.TrimSpace(cleaned)
+	escaped := strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(cleaned)
+	return `"` + escaped + `"`
+}
+
 // GenerateIdentityGitconfig renders a gitconfig setting only [user] name and email
 // without SSH commit signing directives.
 func GenerateIdentityGitconfig(username, email string) string {
 	var b strings.Builder
 	b.WriteString("[user]\n")
-	fmt.Fprintf(&b, "\tname = %s\n", strings.TrimSpace(username))
-	fmt.Fprintf(&b, "\temail = %s\n", strings.TrimSpace(email))
+	fmt.Fprintf(&b, "\tname = %s\n", quoteGitConfigValue(username))
+	fmt.Fprintf(&b, "\temail = %s\n", quoteGitConfigValue(email))
 	return b.String()
 }
 
@@ -340,8 +350,8 @@ func GenerateIdentityGitconfig(username, email string) string {
 func GenerateGitconfig(username, email, alias string) string {
 	var b strings.Builder
 	b.WriteString("[user]\n")
-	fmt.Fprintf(&b, "\tname = %s\n", strings.TrimSpace(username))
-	fmt.Fprintf(&b, "\temail = %s\n", strings.TrimSpace(email))
+	fmt.Fprintf(&b, "\tname = %s\n", quoteGitConfigValue(username))
+	fmt.Fprintf(&b, "\temail = %s\n", quoteGitConfigValue(email))
 	fmt.Fprintf(&b, "\tsigningkey = %s/%s\n", SandboxSSHDir, alias)
 	b.WriteString("[gpg]\n")
 	b.WriteString("\tformat = ssh\n")

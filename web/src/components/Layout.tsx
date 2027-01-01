@@ -1,21 +1,9 @@
-import {
-  Eye,
-  Layers,
-  LogOut,
-  Monitor,
-  Moon,
-  ScrollText,
-  Settings,
-  Sun,
-  Terminal,
-  User,
-} from "lucide-react";
+import { Eye, Layers, LogOut, ScrollText, Settings, Terminal, User } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { api } from "../api/client";
 import type { SystemInfoResponse } from "../api/types";
 import { useAuth } from "../context/AuthContext";
 import { useRouter } from "../context/RouterContext";
-import { type ThemeMode, useTheme } from "../hooks/useTheme";
 
 interface LayoutProps {
   children: ReactNode;
@@ -55,20 +43,9 @@ const NAV_ITEMS: NavItem[] = [
   },
 ];
 
-function ThemeIcon({ mode }: { mode: ThemeMode }) {
-  if (mode === "dark") {
-    return <Moon className="h-4 w-4" />;
-  }
-  if (mode === "light") {
-    return <Sun className="h-4 w-4" />;
-  }
-  return <Monitor className="h-4 w-4" />;
-}
-
 export function Layout({ children }: LayoutProps) {
   const { auth, logout } = useAuth();
   const { pathname, navigate } = useRouter();
-  const { theme, cycleTheme } = useTheme();
   const [sysInfo, setSysInfo] = useState<SystemInfoResponse | null>(null);
 
   useEffect(() => {
@@ -125,41 +102,35 @@ export function Layout({ children }: LayoutProps) {
           })}
         </nav>
 
-        <div className="space-y-2 border-t border-zinc-200 p-3 dark:border-zinc-800/80">
-          {sysInfo ? (
-            <button
-              type="button"
-              onClick={() => navigate("/settings")}
-              className="flex w-full items-center justify-between rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 text-left text-xs transition hover:border-zinc-300 dark:border-zinc-800 dark:bg-zinc-900/70 dark:hover:border-zinc-700"
-            >
-              <span className="flex items-center gap-2 font-medium text-zinc-700 dark:text-zinc-200">
-                <span
-                  className={`h-2 w-2 rounded-full ${
-                    sysInfo.doctorOk ? "bg-emerald-400" : "bg-amber-400"
-                  }`}
-                />
-                {sysInfo.doctorOk ? "Host Healthy" : "Check Doctor"}
-              </span>
-              <span className="font-mono text-[11px] text-zinc-500">{sysInfo.version}</span>
-            </button>
-          ) : null}
-
+        <div className="border-t border-zinc-200 p-3 dark:border-zinc-800/80">
           <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={cycleTheme}
-              title={`Theme: ${theme} (click to cycle)`}
-              className="flex flex-1 items-center justify-center gap-2 rounded-xl border border-zinc-200 px-3 py-2 text-xs font-medium text-zinc-600 capitalize transition hover:bg-zinc-100 hover:text-zinc-900 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-900 dark:hover:text-zinc-100"
-            >
-              <ThemeIcon mode={theme} />
-              <span>{theme}</span>
-            </button>
+            {sysInfo ? (
+              <button
+                type="button"
+                onClick={() => navigate("/settings")}
+                className="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 text-left text-xs transition hover:border-zinc-300 dark:border-zinc-800 dark:bg-zinc-900/70 dark:hover:border-zinc-700"
+              >
+                <span className="flex min-w-0 items-center gap-2 truncate font-medium text-zinc-700 dark:text-zinc-200">
+                  <span
+                    className={`h-2 w-2 shrink-0 rounded-full ${
+                      sysInfo.doctorOk ? "bg-emerald-400" : "bg-amber-400"
+                    }`}
+                  />
+                  <span className="truncate">{sysInfo.doctorOk ? "Healthy" : "Check Doctor"}</span>
+                </span>
+                <span className="shrink-0 font-mono text-[11px] text-zinc-500">
+                  {sysInfo.version}
+                </span>
+              </button>
+            ) : (
+              <div className="flex-1" />
+            )}
             <button
               type="button"
               onClick={() => void logout()}
               title="Sign out"
               aria-label="Sign out"
-              className="flex items-center justify-center rounded-xl border border-zinc-200 p-2 text-zinc-600 transition hover:border-rose-500/40 hover:bg-rose-500/10 hover:text-rose-500 dark:border-zinc-800 dark:text-zinc-400"
+              className="flex shrink-0 items-center justify-center rounded-xl border border-zinc-200 p-2 text-zinc-600 transition hover:border-rose-500/40 hover:bg-rose-500/10 hover:text-rose-500 dark:border-zinc-800 dark:text-zinc-400"
             >
               <LogOut className="h-4 w-4" />
             </button>
@@ -195,14 +166,6 @@ export function Layout({ children }: LayoutProps) {
               {sysInfo.doctorOk ? "Healthy" : "Doctor"}
             </button>
           ) : null}
-          <button
-            type="button"
-            onClick={cycleTheme}
-            aria-label={`Cycle theme (current: ${theme})`}
-            className="flex h-9 w-9 items-center justify-center rounded-lg border border-zinc-200 text-zinc-600 dark:border-zinc-800 dark:text-zinc-300"
-          >
-            <ThemeIcon mode={theme} />
-          </button>
         </div>
       </header>
 
