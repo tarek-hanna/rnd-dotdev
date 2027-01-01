@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -14,11 +15,13 @@ const (
 	ConfigFileName = ".dotdev.yml"
 )
 
-// NetworkConfig holds additive per-workspace outbound policy settings.
+// NetworkConfig holds additive per-workspace outbound policy settings and
+// loopback-only host-to-sandbox port forwards.
 type NetworkConfig struct {
 	AllowRegistries bool     `yaml:"allow_registries,omitempty"`
 	AllowHosts      []string `yaml:"allow_hosts,omitempty"`
 	Binaries        []string `yaml:"binaries,omitempty"`
+	Ports           []string `yaml:"ports,omitempty"`
 }
 
 // CredsConfig references OpenShell provider NAMES (never raw secret values).
@@ -70,8 +73,40 @@ func LoadConfig(rootDir string) (*Config, error) {
 			return nil, fmt.Errorf("%s: invalid network.binaries entry %q (must be an absolute path without whitespace)", path, b)
 		}
 	}
+	if err := validatePortSpecs(cfg.Network.Ports); err != nil {
+		return nil, fmt.Errorf("%s: invalid network.ports: %w", path, err)
+	}
 
 	return cfg, nil
+}
+
+func validatePortSpecs(specs []string) error {
+	seen := make(map[int]string, len(specs))
+	for _, raw := range specs {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			return fmt.Errorf("port mapping cannot be empty (expected <port> or <host>:<sandbox>)")
+		}
+		parts := strings.Split(s, ":")
+		if len(parts) > 2 {
+			return fmt.Errorf("invalid port mapping %q: expected <port> or <host>:<sandbox> (bound strictly to 127.0.0.1)", raw)
+		}
+		hostPort, err := strconv.Atoi(strings.TrimSpace(parts[0]))
+		if err != nil || hostPort < 1 || hostPort > 65535 {
+			return fmt.Errorf("invalid host port in %q: must be an integer between 1 and 65535", raw)
+		}
+		if len(parts) == 2 {
+			sandboxPort, err := strconv.Atoi(strings.TrimSpace(parts[1]))
+			if err != nil || sandboxPort < 1 || sandboxPort > 65535 {
+				return fmt.Errorf("invalid sandbox port in %q: must be an integer between 1 and 65535", raw)
+			}
+		}
+		if prev, exists := seen[hostPort]; exists {
+			return fmt.Errorf("duplicate host port %d (%q and %q)", hostPort, prev, raw)
+		}
+		seen[hostPort] = s
+	}
+	return nil
 }
 
 // StarterConfigYAML returns a ready-to-use v2 .dotdev.yml template with commented instructions.
@@ -105,6 +140,11 @@ network:
     # - /home/agent/.local/bin/uv
     # - /home/agent/.local/go/bin/go
     # - /home/agent/.dotnet/dotnet
+  # Loopback-only host-to-sandbox port forwards (127.0.0.1:<host>:<sandbox>).
+  # Started automatically on `+"`dotdev start`"+` / `+"`dotdev rebuild`"+` and stopped on `+"`stop`"+` / `+"`delete`"+`.
+  ports: []
+    # - "4200"
+    # - "6060:3000"
 
 # OpenShell provider NAMES only (never raw secret values).
 # Omit or leave empty to attach all registered --global providers.

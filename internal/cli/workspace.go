@@ -165,12 +165,18 @@ func newStartCmd() *cobra.Command {
 			if ws.RootDir != "" {
 				_ = lockfile.Write(ws.RootDir, ws.Name)
 			}
+			if err := startWorkspacePorts(ctx, ws); err != nil {
+				return err
+			}
 
 			out := cmd.OutOrStdout()
 			fmt.Fprintf(out, "Workspace %q is running.\n", ws.Name)
 			fmt.Fprintf(out, "  Sandbox:  %s\n", ws.WSCfg.SandboxName)
 			fmt.Fprintf(out, "  Image:    %s\n", ws.WSCfg.Image)
 			fmt.Fprintf(out, "  Volumes:  %s (%s), %s (%s)\n", ws.WSCfg.ProjectsVolume, openshell.DefaultProjectsDir, ws.WSCfg.ConfigVolume, openshell.DefaultConfigDir)
+			if ports := formatWorkspacePorts(ws.GlobCfg, ws.Name); ports != "-" {
+				fmt.Fprintf(out, "  Ports:    %s\n", ports)
+			}
 			return nil
 		},
 	}
@@ -224,12 +230,14 @@ func newStopCmd() *cobra.Command {
 						errs = append(errs, fmt.Errorf("stop workspace %q: %w", e.Name, err))
 						continue
 					}
+					stopWorkspaceForwards(ctx, globCfg, e.Name, cmd.OutOrStdout())
 					if entry, ok := reg.Get(e.Name); ok {
 						entry.Status = state.StatusStopped
 						_ = reg.Upsert(*entry)
 					}
 					fmt.Fprintf(cmd.OutOrStdout(), "Stopped workspace %q (%s).\n", e.Name, wsCfg.SandboxName)
 				}
+				_ = globCfg.Save()
 				_ = reg.Save()
 				if len(errs) > 0 {
 					return errors.Join(errs...)
@@ -243,6 +251,8 @@ func newStopCmd() *cobra.Command {
 			if err := ws.Client.StopSandbox(ctx); err != nil {
 				return err
 			}
+			stopWorkspaceForwards(ctx, ws.GlobCfg, ws.Name, cmd.OutOrStdout())
+			_ = ws.GlobCfg.Save()
 			if reg, err := state.Load(); err == nil {
 				if e, ok := reg.Get(ws.Name); ok {
 					e.Status = state.StatusStopped
@@ -338,6 +348,9 @@ func newRebuildCmd() *cobra.Command {
 				})
 				_ = reg.Save()
 			}
+			if err := startWorkspacePorts(ctx, ws); err != nil {
+				return err
+			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Rebuilt workspace %q (%s) from %s (volumes %s, %s and credentials preserved).\n",
 				ws.Name, ws.WSCfg.SandboxName, ws.WSCfg.Image, ws.WSCfg.ProjectsVolume, ws.WSCfg.ConfigVolume)
 			return nil
@@ -389,6 +402,9 @@ func newStatusCmd() *cobra.Command {
 					fmt.Fprintf(out, "Remote:    %s -> %s (127.0.0.1:%d)\n", r.Name, r.URL, r.Port)
 				}
 			}
+			for _, f := range workspaceForwards(ws.GlobCfg, ws.Name) {
+				fmt.Fprintf(out, "Port:      127.0.0.1:%d -> %d (%s)\n", f.HostPort, f.SandboxPort, f.Source)
+			}
 			return nil
 		},
 	}
@@ -414,7 +430,7 @@ func newLsCmd() *cobra.Command {
 			}
 			globCfg, _ := openshell.LoadConfig()
 			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
-			fmt.Fprintln(tw, "NAME\tSTATUS\tSANDBOX\tIMAGE\tPATH")
+			fmt.Fprintln(tw, "NAME\tSTATUS\tSANDBOX\tPORTS\tIMAGE\tPATH")
 			for _, e := range entries {
 				status := e.Status
 				sbName := openshell.SandboxNameFor(e.Name)
@@ -423,7 +439,8 @@ func newLsCmd() *cobra.Command {
 						status = st.Status
 					}
 				}
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", e.Name, status, sbName, e.Image, e.Path)
+				ports := formatWorkspacePorts(globCfg, e.Name)
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", e.Name, status, sbName, ports, e.Image, e.Path)
 			}
 			return tw.Flush()
 		},
@@ -463,8 +480,9 @@ func newDeleteCmd() *cobra.Command {
 					return err
 				}
 			}
-			if len(ws.GlobCfg.Remotes) > 0 {
+			if len(ws.GlobCfg.Remotes) > 0 || len(ws.GlobCfg.Forwards) > 0 {
 				stopWorkspaceRemotes(ctx, ws.GlobCfg, ws.Name, cmd.OutOrStdout())
+				stopWorkspaceForwards(ctx, ws.GlobCfg, ws.Name, cmd.OutOrStdout())
 				_ = ws.GlobCfg.Save()
 			}
 			if managedSSH, err := openshell.ManagedSSHConfigPath(); err == nil {

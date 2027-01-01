@@ -42,3 +42,54 @@ func TestResolveRemoteTarget(t *testing.T) {
 		})
 	}
 }
+
+func TestParsePortMapping(t *testing.T) {
+	cases := []struct {
+		name    string
+		raw     string
+		want    PortMapping
+		wantErr bool
+	}{
+		{name: "single port", raw: "4200", want: PortMapping{HostPort: 4200, SandboxPort: 4200}},
+		{name: "with whitespace", raw: " 6060 ", want: PortMapping{HostPort: 6060, SandboxPort: 6060}},
+		{name: "host and sandbox", raw: "6060:3000", want: PortMapping{HostPort: 6060, SandboxPort: 3000}},
+		{name: "empty", raw: "   ", wantErr: true},
+		{name: "non-numeric", raw: "abc", wantErr: true},
+		{name: "zero port", raw: "0", wantErr: true},
+		{name: "out of range", raw: "65536", wantErr: true},
+		{name: "sandbox out of range", raw: "4200:70000", wantErr: true},
+		{name: "non-loopback prefix rejected", raw: "0.0.0.0:4200:4200", wantErr: true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ParsePortMapping(tc.raw)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected error for %q, got %+v", tc.raw, got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error for %q: %v", tc.raw, err)
+			}
+			if got != tc.want {
+				t.Fatalf("got %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestParsePortMappingsRejectsDuplicates(t *testing.T) {
+	got, err := ParsePortMappings([]string{"4200", "6060:3000"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(got) != 2 || got[0].String() != "127.0.0.1:4200->4200" || got[1].String() != "127.0.0.1:6060->3000" {
+		t.Fatalf("unexpected mappings: %+v", got)
+	}
+
+	if _, err := ParsePortMappings([]string{"4200", "4200:3000"}); err == nil {
+		t.Fatal("expected error for duplicate host port 4200")
+	}
+}

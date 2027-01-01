@@ -13,7 +13,7 @@ Most workspace commands accept `-w` / `--workspace <workspace>` to target a work
 | `dotdev rebuild` | Validate `.dotdev.yml`, then recreate the sandbox (volumes and creds preserved) | `-w, --workspace <ws>` |
 | `dotdev status` | Show gateway, sandbox, volume, and credential status | `-w, --workspace <ws>` |
 | `dotdev logs` | View OpenShell gateway and sandbox logs | `-w, --workspace <ws>`, `--lines <N>`, `--tail`, `--since <dur>`, `--source <gateway\|sandbox\|all>`, `--level <level>` |
-| `dotdev list` (`ls`) | List all tracked workspaces | |
+| `dotdev list` (`ls`) | List all tracked workspaces (including exposed ports) | |
 | `dotdev delete` | Remove the sandbox and managed SSH block (preserves volumes by default) | `-w, --workspace <ws>`, `--volumes`, `--force` |
 
 ## Execution & Agents
@@ -26,6 +26,9 @@ Most workspace commands accept `-w` / `--workspace <workspace>` to target a work
 | `dotdev agent agy` | Launch Antigravity CLI (`agy`) | `-w, --workspace <ws>` |
 | `dotdev agent copilot` | Launch GitHub Copilot CLI | `-w, --workspace <ws>` |
 | `dotdev remote stop opencode` | Tear down Tailscale serve rule and port forward | `-w, --workspace <ws>` |
+| `dotdev expose <port\|host:sandbox...>` | Forward sandbox port(s) to `127.0.0.1` on the host (prints help if no args) | `-w, --workspace <ws>` |
+| `dotdev expose list` (`ls`) | List active exposed loopback port forwards for a workspace | `-w, --workspace <ws>` |
+| `dotdev expose stop [port...]` | Stop one or more (or `--all`) exposed port forwards | `-w, --workspace <ws>`, `--all` |
 
 ## Host Editors
 

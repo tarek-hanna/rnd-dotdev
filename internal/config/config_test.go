@@ -29,6 +29,9 @@ network:
     - api.nuget.org
   binaries:
     - /home/agent/.local/go/bin/go
+  ports:
+    - "4200"
+    - "6060:3000"
 creds:
   global:
     - OPENROUTER_API_KEY
@@ -48,7 +51,7 @@ creds:
 	if cfg.BaseImage != "ghcr.io/example/base:1.0.0" {
 		t.Fatalf("BaseImage = %q", cfg.BaseImage)
 	}
-	if !cfg.Network.AllowRegistries || len(cfg.Network.AllowHosts) != 1 || len(cfg.Network.Binaries) != 1 {
+	if !cfg.Network.AllowRegistries || len(cfg.Network.AllowHosts) != 1 || len(cfg.Network.Binaries) != 1 || len(cfg.Network.Ports) != 2 {
 		t.Fatalf("unexpected Network: %+v", cfg.Network)
 	}
 	if len(cfg.Creds.Global) != 1 || len(cfg.Creds.Workspace) != 1 {
@@ -65,6 +68,11 @@ func TestLoadConfigValidation(t *testing.T) {
 		{"base_image whitespace", "base_image: \"ubuntu 26.04\"\n"},
 		{"binary relative path", "network:\n  binaries:\n    - bin/node\n"},
 		{"binary whitespace", "network:\n  binaries:\n    - \"/usr/bin/my tool\"\n"},
+		{"port empty", "network:\n  ports:\n    - \"\"\n"},
+		{"port non-numeric", "network:\n  ports:\n    - \"vite\"\n"},
+		{"port out of range", "network:\n  ports:\n    - \"70000\"\n"},
+		{"port non-loopback prefix", "network:\n  ports:\n    - \"0.0.0.0:4200:4200\"\n"},
+		{"port duplicate host", "network:\n  ports:\n    - \"4200\"\n    - \"4200:3000\"\n"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -92,7 +100,7 @@ func TestWriteStarterFilesNeverOverwrites(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read starter: %v", err)
 	}
-	for _, want := range []string{"# - /home/agent/.local/go/bin/go", "# - /home/agent/.bun/bin/bun", "# - /home/agent/.local/bin/uv"} {
+	for _, want := range []string{"# - /home/agent/.local/go/bin/go", "# - /home/agent/.bun/bin/bun", "# - /home/agent/.local/bin/uv", "ports: []"} {
 		if !strings.Contains(string(data), want) {
 			t.Fatalf("starter config missing %q", want)
 		}

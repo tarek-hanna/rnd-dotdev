@@ -99,6 +99,7 @@ and persistent named Docker volumes (/workspace/projects and /workspace/config).
 		newShellCmd(),
 		newOpenshellAgentCmd(),
 		newOpenshellRemoteCmd(),
+		newExposeCmd(),
 		newEditorCmd(),
 		newCredsCmd(),
 		newGHCmd(),
