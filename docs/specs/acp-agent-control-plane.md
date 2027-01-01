@@ -62,6 +62,7 @@ internal/agent/
   protocol.go       JSON-RPC 2.0 NDJSON transport (request/response correlation, notifications, server->client RPCs)
   store.go          Atomic 0600 persistence for agent-sessions.json, agent-journals/<id>.jsonl, and idempotent agent-metrics.json
   manager.go        AgentManager: spawn/resume/prompt/steer/approve/elicit/cancel/config/archive/diff + SSE subscriptions + idle/shutdown cleanup
+  discover.go       Concurrent ACP `session/list` discovery across opencode/agy/copilot + tracked session cross-referencing
   *_test.go         Comprehensive race-tested unit tests with fake stdio ACP server (zero external LLM calls)
 ```
 
@@ -98,6 +99,7 @@ All routes sit under existing `withMiddleware` (`localhost` isolation, `dotdev_s
 | `GET` | `/api/agents/stream` | Allowed | Fleet-wide SSE stream of status updates, attention alerts, and metric refreshes |
 | `POST` | `/api/workspaces/{name}/agents/sessions` | Blocked (`403`) | Launch or resume session (`{ agent, title?, workdir?, prompt?, autoApprove?, resumeNativeId? }`) |
 | `GET` | `/api/workspaces/{name}/agents/sessions` | Allowed | Per-workspace active + historical sessions tagged by `agent` (`opencode`, `agy`, `copilot`) |
+| `GET` | `/api/workspaces/{name}/agents/discover` | Allowed | Query container ACP CLIs (`session/list`) to discover native CLI sessions (`?agent=opencode\|agy\|copilot`) and cross-reference tracked UI sessions |
 | `GET` | `/api/workspaces/{name}/agents/sessions/{id}` | Allowed | Session metadata, metrics, pending approvals/elicitations, and journal events (`?afterSeq=0`) |
 | `GET` | `/api/workspaces/{name}/agents/sessions/{id}/stream` | Allowed | Per-session SSE stream with `Last-Event-ID` seamless catch-up + revocation/expiry cancellation |
 | `POST` | `/api/workspaces/{name}/agents/sessions/{id}/prompt` | Blocked (`403`) | Send user prompt (or `{ steer: true }` for mid-turn steering when supported) |
@@ -133,7 +135,7 @@ All routes sit under existing `withMiddleware` (`localhost` isolation, `dotdev_s
 1. **`AgentsPage.tsx` (`/agents`):**
    - **Consumption & Metrics Strip:** Totals across workspaces (Tokens in/out, Reported Cost, Active/Waiting counts, Tool calls, 7d/30d/All filter, breakdown pills by agent `opencode` / `agy` / `copilot`).
    - **Attention Queue:** Pinned cards for sessions in `waiting_approval` or `waiting_input`.
-   - **Workspace-Grouped Active & Past Sessions:** Filterable by workspace and agent type (`All`, `OpenCode`, `Agy`, `Copilot`), with **New Agent Session** modal.
+   - **Workspace-Grouped Active, History & CLI Sessions:** Filterable by workspace and agent type (`All`, `OpenCode`, `Agy`, `Copilot`), with **New Agent Session** modal and a **CLI Sessions** tab to discover native terminal conversations via ACP `session/list` and take them over with 1-click **Resume in UI** (or **Open** if already tracked).
 2. **`AgentSessionPage.tsx` (`/workspaces/:name/agents/:id`):**
    - **Header:** Workspace & Agent badge, semantic status pill, context window % gauge + token/cost summary pill, **Stop Turn** button (when `working`), **Archive** button.
    - **Segmented Mobile / Desktop Split:**

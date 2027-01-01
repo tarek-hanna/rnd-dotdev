@@ -2,6 +2,7 @@ import type {
   ActionResult,
   AgentConfigUpdateRequest,
   AgentElicitationRequest,
+  AgentKind,
   AgentMetricsSummary,
   AgentPermissionRequest,
   AgentPromptRequest,
@@ -14,6 +15,7 @@ import type {
   ApiErrorPayload,
   AuthMeResponse,
   CreateAgentSessionRequest,
+  DiscoverAgentSessionsResponse,
   DoctorResponse,
   EditorTarget,
   GetAgentMetricsParams,
@@ -465,6 +467,26 @@ export const api = {
     return {
       sessions: (res.sessions ?? []).map(normalizeAgentSessionSummary),
       pendingAttentionCount: res.pendingAttentionCount ?? 0,
+    };
+  },
+
+  async discoverWorkspaceAgents(
+    workspace: string,
+    agent?: AgentKind,
+    signal?: AbortSignal,
+  ): Promise<DiscoverAgentSessionsResponse> {
+    const search = new URLSearchParams();
+    if (agent) {
+      search.set("agent", agent);
+    }
+    const qs = search.toString();
+    const base = `/api/workspaces/${encodeURIComponent(workspace)}/agents/discover`;
+    const res = await apiRequest<DiscoverAgentSessionsResponse>(qs ? `${base}?${qs}` : base, {
+      signal,
+    });
+    return {
+      sessions: res.sessions ?? [],
+      errors: res.errors,
     };
   },
 

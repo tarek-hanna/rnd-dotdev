@@ -364,3 +364,20 @@ type FleetEvent struct {
 	Session               *SessionSummary `json:"session,omitempty"`
 	PendingAttentionCount int             `json:"pendingAttentionCount"`
 }
+
+// DiscoveredSession describes a native CLI session returned by ACP `session/list`.
+type DiscoveredSession struct {
+	Workspace       string    `json:"workspace"`
+	Agent           AgentKind `json:"agent"`
+	NativeSessionID string    `json:"nativeSessionId"`
+	Title           string    `json:"title"`
+	Workdir         string    `json:"workdir"`
+	UpdatedAt       time.Time `json:"updatedAt"`
+	TrackedID       string    `json:"trackedId,omitempty"`
+}
+
+// DiscoverResult is returned by Manager.DiscoverSessions and GET /api/workspaces/{name}/agents/discover.
+type DiscoverResult struct {
+	Sessions []DiscoveredSession `json:"sessions"`
+	Errors   map[string]string   `json:"errors,omitempty"`
+}

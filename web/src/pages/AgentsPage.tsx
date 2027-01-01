@@ -11,6 +11,7 @@ import {
   Loader2,
   Plus,
   RefreshCw,
+  Terminal,
   Wrench,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -24,6 +25,7 @@ import type {
   WorkspaceSummary,
 } from "../api/types";
 import { AgentBadge, AgentStatusBadge } from "../components/AgentBadge";
+import { DiscoveredSessionsPanel } from "../components/DiscoveredSessionsPanel";
 import { LaunchAgentModal } from "../components/LaunchAgentModal";
 import { useAuth } from "../context/AuthContext";
 import { useRouter } from "../context/RouterContext";
@@ -39,7 +41,7 @@ import {
 } from "../utils/agentFormat";
 
 type MetricsRange = 7 | 30 | "all";
-type SessionTab = "active" | "history";
+type SessionTab = "active" | "history" | "cli";
 
 const RANGE_OPTIONS: { value: MetricsRange; label: string }[] = [
   { value: 7, label: "7d" },
@@ -63,6 +65,7 @@ export function AgentsPage() {
 
   const [tab, setTab] = useState<SessionTab>("active");
   const [workspaceFilter, setWorkspaceFilter] = useState<string>(() => parseWorkspaceParam(search));
+  const [cliWorkspace, setCliWorkspace] = useState<string>(() => parseWorkspaceParam(search));
   const [agentFilter, setAgentFilter] = useState<AgentKind | "">("");
   const [metricsRange, setMetricsRange] = useState<MetricsRange>(7);
 
@@ -79,8 +82,11 @@ export function AgentsPage() {
     const param = parseWorkspaceParam(search);
     if (param) {
       setWorkspaceFilter(param);
+      setCliWorkspace(param);
     }
   }, [search]);
+
+  const isHistoryTab = tab === "history";
 
   const loadData = useCallback(
     async (isRefresh = false) => {
@@ -102,7 +108,7 @@ export function AgentsPage() {
             agent: agentParam,
             archived: false,
           }),
-          tab === "history"
+          isHistoryTab
             ? api.listAgentSessions({
                 workspace: wsParam,
                 agent: agentParam,
@@ -141,7 +147,7 @@ export function AgentsPage() {
         setRefreshing(false);
       }
     },
-    [workspaceFilter, agentFilter, metricsRange, tab],
+    [workspaceFilter, agentFilter, metricsRange, isHistoryTab],
   );
 
   useEffect(() => {
@@ -219,6 +225,16 @@ export function AgentsPage() {
     }
     return Array.from(names).sort((a, b) => a.localeCompare(b));
   }, [workspaces, activeSessions, historySessions, workspaceFilter]);
+
+  const selectedCliWorkspace = useMemo(() => {
+    if (cliWorkspace && workspaceOptions.includes(cliWorkspace)) {
+      return cliWorkspace;
+    }
+    if (workspaceFilter) {
+      return workspaceFilter;
+    }
+    return workspaceOptions[0] ?? "";
+  }, [cliWorkspace, workspaceFilter, workspaceOptions]);
 
   const handleCreatedSession = (session: AgentSessionDetail) => {
     setLaunchOpen(false);
@@ -494,6 +510,20 @@ export function AgentsPage() {
             <History className="h-3.5 w-3.5" />
             History
           </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "cli"}
+            onClick={() => setTab("cli")}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+              tab === "cli"
+                ? "bg-white text-zinc-900 shadow-xs dark:bg-zinc-800 dark:text-zinc-100"
+                : "text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
+            }`}
+          >
+            <Terminal className="h-3.5 w-3.5" />
+            CLI Sessions
+          </button>
         </div>
 
         {/* Workspace + Agent Filters */}
@@ -501,7 +531,13 @@ export function AgentsPage() {
           <select
             aria-label="Filter by workspace"
             value={workspaceFilter}
-            onChange={(event) => setWorkspaceFilter(event.target.value)}
+            onChange={(event) => {
+              const nextWs = event.target.value;
+              setWorkspaceFilter(nextWs);
+              if (nextWs) {
+                setCliWorkspace(nextWs);
+              }
+            }}
             className="rounded-xl border border-zinc-300 bg-zinc-50 px-3 py-1.5 text-xs font-medium text-zinc-800 focus:border-sky-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200"
           >
             <option value="">All Workspaces</option>
@@ -551,8 +587,57 @@ export function AgentsPage() {
         </div>
       </div>
 
-      {/* Sessions Grouped by Workspace */}
-      {loading ? (
+      {/* Sessions Grouped by Workspace or CLI Discovery */}
+      {tab === "cli" ? (
+        <section
+          aria-label="CLI Sessions"
+          className="space-y-4 rounded-2xl border border-zinc-200 bg-white p-4 sm:p-5 dark:border-zinc-800 dark:bg-zinc-900/75"
+        >
+          <div className="flex flex-col gap-2 border-b border-zinc-100 pb-3 sm:flex-row sm:items-center sm:justify-between dark:border-zinc-800">
+            <div>
+              <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                Discover &amp; Resume CLI Sessions
+              </h2>
+              <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                Inspect native OpenCode, Agy, and Copilot sessions inside a workspace container.
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <label
+                htmlFor="cli-sessions-workspace"
+                className="text-xs font-medium text-zinc-600 dark:text-zinc-400"
+              >
+                Workspace
+              </label>
+              <select
+                id="cli-sessions-workspace"
+                aria-label="Workspace for CLI sessions"
+                value={selectedCliWorkspace}
+                onChange={(event) => setCliWorkspace(event.target.value)}
+                disabled={workspaceOptions.length === 0}
+                className="rounded-xl border border-zinc-300 bg-zinc-50 px-3 py-1.5 text-xs font-medium text-zinc-800 focus:border-sky-500 focus:outline-none disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200"
+              >
+                {workspaceOptions.length === 0 ? (
+                  <option value="">No workspaces available</option>
+                ) : (
+                  workspaceOptions.map((wsName) => (
+                    <option key={wsName} value={wsName}>
+                      {wsName}
+                    </option>
+                  ))
+                )}
+              </select>
+            </div>
+          </div>
+
+          <DiscoveredSessionsPanel
+            workspace={selectedCliWorkspace}
+            agentFilter={agentFilter || "all"}
+            readOnly={readOnly}
+          />
+        </section>
+      ) : loading ? (
         <div className="flex flex-col items-center justify-center rounded-2xl border border-zinc-200 bg-white py-16 dark:border-zinc-800 dark:bg-zinc-900/50">
           <Loader2 className="h-6 w-6 animate-spin text-sky-500" />
           <p className="mt-3 text-sm text-zinc-500">Loading agent sessions…</p>

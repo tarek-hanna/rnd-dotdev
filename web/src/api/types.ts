@@ -430,3 +430,18 @@ export interface AgentSessionDiffResponse {
   linesAdded: number;
   linesRemoved: number;
 }
+
+export interface DiscoveredAgentSession {
+  workspace: string;
+  agent: AgentKind;
+  nativeSessionId: string;
+  title: string;
+  workdir: string;
+  updatedAt: string;
+  trackedId?: string;
+}
+
+export interface DiscoverAgentSessionsResponse {
+  sessions: DiscoveredAgentSession[];
+  errors?: Record<string, string>;
+}

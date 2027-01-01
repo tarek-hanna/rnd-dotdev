@@ -158,6 +158,7 @@ func NewServer(opts Options) (*Server, error) {
 	mux.HandleFunc("GET /api/agents/sessions", s.handleListAgentSessions)
 	mux.HandleFunc("GET /api/agents/metrics", s.handleGetAgentMetrics)
 	mux.HandleFunc("GET /api/agents/stream", s.handleAgentFleetStream)
+	mux.HandleFunc("GET /api/workspaces/{name}/agents/discover", s.handleDiscoverAgentSessions)
 	mux.HandleFunc("GET /api/workspaces/{name}/agents/sessions", s.handleListWorkspaceAgentSessions)
 	mux.HandleFunc("POST /api/workspaces/{name}/agents/sessions", s.handleLaunchAgentSession)
 	mux.HandleFunc("GET /api/workspaces/{name}/agents/sessions/{id}", s.handleGetAgentSession)

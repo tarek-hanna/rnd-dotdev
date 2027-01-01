@@ -85,6 +85,35 @@ func (s *Server) handleListWorkspaceAgentSessions(w http.ResponseWriter, r *http
 	})
 }
 
+func (s *Server) handleDiscoverAgentSessions(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAgents(w) {
+		return
+	}
+	name := r.PathValue("name")
+	if err := agent.ValidateWorkspace(name); err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	var filterAgent agent.AgentKind
+	if rawAgent := strings.TrimSpace(r.URL.Query().Get("agent")); rawAgent != "" {
+		validated, err := agent.ValidateAgentKind(rawAgent)
+		if err != nil {
+			writeServiceError(w, err)
+			return
+		}
+		filterAgent = validated
+	}
+	res, err := s.agents.DiscoverSessions(r.Context(), name, filterAgent)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	if res.Sessions == nil {
+		res.Sessions = []agent.DiscoveredSession{}
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
 func (s *Server) handleGetAgentMetrics(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAgents(w) {
 		return

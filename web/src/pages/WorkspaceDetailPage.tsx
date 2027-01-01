@@ -19,6 +19,7 @@ import {
   ScrollText,
   Shield,
   Square,
+  Terminal,
   Trash2,
 } from "lucide-react";
 import { type FormEvent, useCallback, useEffect, useState } from "react";
@@ -34,6 +35,7 @@ import type {
 } from "../api/types";
 import { ActionOutputModal } from "../components/ActionOutputModal";
 import { AgentBadge, AgentStatusBadge } from "../components/AgentBadge";
+import { DiscoveredSessionsPanel } from "../components/DiscoveredSessionsPanel";
 import { LaunchAgentModal } from "../components/LaunchAgentModal";
 import { StatusBadge } from "../components/StatusBadge";
 import { useAuth } from "../context/AuthContext";
@@ -75,6 +77,9 @@ export function WorkspaceDetailPage({ workspaceName }: WorkspaceDetailPageProps)
   const [streamAction, setStreamAction] = useState<WorkspaceAction | null>(null);
   const [agentSessions, setAgentSessions] = useState<AgentSessionSummary[]>([]);
   const [agentMetrics, setAgentMetrics] = useState<AgentMetricsSummary | null>(null);
+  const [agentSectionTab, setAgentSectionTab] = useState<"mission_control" | "cli_sessions">(
+    "mission_control",
+  );
   const [launchAgentModal, setLaunchAgentModal] = useState<{
     open: boolean;
     agent: AgentKind;
@@ -368,7 +373,48 @@ export function WorkspaceDetailPage({ workspaceName }: WorkspaceDetailPageProps)
           </div>
         </div>
 
-        {agentSessions.length === 0 ? (
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+          <div
+            role="tablist"
+            aria-label="Workspace agent sessions view"
+            className="inline-flex rounded-xl border border-zinc-200 bg-zinc-50 p-0.5 dark:border-zinc-800 dark:bg-zinc-950"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={agentSectionTab === "mission_control"}
+              onClick={() => setAgentSectionTab("mission_control")}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                agentSectionTab === "mission_control"
+                  ? "bg-white text-zinc-900 shadow-xs dark:bg-zinc-800 dark:text-zinc-100"
+                  : "text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
+              }`}
+            >
+              <Bot className="h-3.5 w-3.5" />
+              Mission Control ({agentSessions.length})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={agentSectionTab === "cli_sessions"}
+              onClick={() => setAgentSectionTab("cli_sessions")}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                agentSectionTab === "cli_sessions"
+                  ? "bg-white text-zinc-900 shadow-xs dark:bg-zinc-800 dark:text-zinc-100"
+                  : "text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
+              }`}
+            >
+              <Terminal className="h-3.5 w-3.5" />
+              CLI Sessions
+            </button>
+          </div>
+        </div>
+
+        {agentSectionTab === "cli_sessions" ? (
+          <div className="mt-3">
+            <DiscoveredSessionsPanel workspace={detail.name} readOnly={readOnly} />
+          </div>
+        ) : agentSessions.length === 0 ? (
           <p className="mt-3 text-xs text-zinc-500 dark:text-zinc-400">
             No ACP agent sessions recorded for this workspace yet.
           </p>
