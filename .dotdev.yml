@@ -15,15 +15,17 @@ packages:
 network:
   allow_registries: true
   # Extra outbound HTTPS (443) hosts merged with the global baseline.
-  allow_hosts: []
+  allow_hosts:
+    - bun.sh
     # - api.nuget.org
   # Extra executables allowed to make outbound HTTPS calls (strict by default).
+  # Use resolved real paths (`readlink -f`), not symlinks.
   # Defaults: /usr/bin/curl, /usr/bin/git, /usr/bin/gh,
   #           /home/agent/.opencode/bin/opencode, /home/agent/.local/bin/agy,
   #           /home/agent/.local/bin/copilot
   binaries:
-    - /usr/bin/go
-    - /home/agent/.bun/bin/bun
+    - /usr/lib/go-1.26/bin/go
+    - /workspace/config/bun/bin/bun
     # - /home/agent/.local/share/fnm/node-versions/current/installation/bin/node
     # - /home/agent/.local/share/fnm/node-versions/current/installation/bin/npm
     # - /home/agent/.local/bin/uv
