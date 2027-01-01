@@ -52,7 +52,8 @@ func TestParsePortMapping(t *testing.T) {
 	}{
 		{name: "single port", raw: "4200", want: PortMapping{HostPort: 4200, SandboxPort: 4200}},
 		{name: "with whitespace", raw: " 6060 ", want: PortMapping{HostPort: 6060, SandboxPort: 6060}},
-		{name: "host and sandbox", raw: "6060:3000", want: PortMapping{HostPort: 6060, SandboxPort: 3000}},
+		{name: "matching host and sandbox", raw: "4200:4200", want: PortMapping{HostPort: 4200, SandboxPort: 4200}},
+		{name: "unequal remapping rejected", raw: "6060:3000", wantErr: true},
 		{name: "empty", raw: "   ", wantErr: true},
 		{name: "non-numeric", raw: "abc", wantErr: true},
 		{name: "zero port", raw: "0", wantErr: true},
@@ -81,15 +82,15 @@ func TestParsePortMapping(t *testing.T) {
 }
 
 func TestParsePortMappingsRejectsDuplicates(t *testing.T) {
-	got, err := ParsePortMappings([]string{"4200", "6060:3000"})
+	got, err := ParsePortMappings([]string{"4200", "6060"})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if len(got) != 2 || got[0].String() != "127.0.0.1:4200->4200" || got[1].String() != "127.0.0.1:6060->3000" {
+	if len(got) != 2 || got[0].String() != "127.0.0.1:4200->4200" || got[1].String() != "127.0.0.1:6060->6060" {
 		t.Fatalf("unexpected mappings: %+v", got)
 	}
 
-	if _, err := ParsePortMappings([]string{"4200", "4200:3000"}); err == nil {
+	if _, err := ParsePortMappings([]string{"4200", "4200:4200"}); err == nil {
 		t.Fatal("expected error for duplicate host port 4200")
 	}
 }

@@ -73,16 +73,16 @@ type CredMeta struct {
 
 // Config holds non-secret configuration for a dotdev OpenShell workspace (or global defaults).
 type Config struct {
-	WorkspaceName   string                 `json:"workspace_name,omitempty"`
-	SandboxName     string                 `json:"sandbox_name"`
-	Image           string                 `json:"image"`
-	GatewayPort     int                    `json:"gateway_port"`
-	WorkspaceVolume string                 `json:"workspace_volume,omitempty"`
-	ProjectsVolume  string                 `json:"projects_volume,omitempty"`
-	ConfigVolume    string                 `json:"config_volume,omitempty"`
-	AllowHosts      []string               `json:"allow_hosts"`
-	AllowRegistries bool                   `json:"allow_registries"`
-	ExtraBinaries   []string               `json:"extra_binaries,omitempty"`
+	WorkspaceName   string                  `json:"workspace_name,omitempty"`
+	SandboxName     string                  `json:"sandbox_name"`
+	Image           string                  `json:"image"`
+	GatewayPort     int                     `json:"gateway_port"`
+	WorkspaceVolume string                  `json:"workspace_volume,omitempty"`
+	ProjectsVolume  string                  `json:"projects_volume,omitempty"`
+	ConfigVolume    string                  `json:"config_volume,omitempty"`
+	AllowHosts      []string                `json:"allow_hosts"`
+	AllowRegistries bool                    `json:"allow_registries"`
+	ExtraBinaries   []string                `json:"extra_binaries,omitempty"`
 	Creds           map[string]CredMeta     `json:"creds,omitempty"`
 	Remotes         map[string]RemoteEntry  `json:"remotes,omitempty"`
 	Forwards        map[string]ForwardEntry `json:"forwards,omitempty"`
