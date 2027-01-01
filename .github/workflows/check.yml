@@ -18,13 +18,22 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+
       - name: Install just
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends just
+
+      - name: Install web dependencies
+        run: just setup-js
 
       - name: Lint
         run: just lint
 
-      - name: Test with coverage
+      - name: Test web
+        run: just test-js
+
+      - name: Test Go with coverage
         run: go test -race -covermode=atomic -coverprofile=coverage.out -v ./...
 
       - name: Check coverage thresholds

@@ -87,6 +87,15 @@ creds:
   - OpenRouter & OpenCode: `openrouter.ai`, `opencode.ai`, `models.opencode.ai`, `registry.npmjs.org`
   - Antigravity / Google: `antigravity.google`, `antigravity-cli-auto-updater-974169037036.us-central1.run.app`, `storage.googleapis.com`, `generativelanguage.googleapis.com`, `oauth2.googleapis.com`, `play.googleapis.com`, `daily-cloudcode-pa.googleapis.com`, `cloudcode-pa.googleapis.com`, `www.googleapis.com`, `aicode.googleapis.com`
 
+## Mission Control Web Dashboard (`dotdev web`)
+
+`dotdev web` is **stateless** with respect to authentication and stores no session or pairing files on disk:
+
+- The 32-byte HMAC-SHA256 signing key and single-use pairing tokens/short codes are held strictly in memory (restarting `dotdev web` or revoking sessions rotates the key and invalidates all paired browsers).
+- Paired browsers receive an `HttpOnly; SameSite=Strict` `dotdev_session` cookie (12-hour TTL, plus `Secure` over HTTPS/`--remote`).
+- Settings edits made through the dashboard update `~/.config/dotdev/openshell/config.json` and push updated `policy.yaml` live to running workspaces; Git identity updates write to `~/.config/dotdev/openshell/gh/`.
+- Raw credential values and SSH private keys are never exposed over HTTP.
+
 ## Installer Environment Variables (`install.sh`)
 
 | Variable | Default | Purpose |

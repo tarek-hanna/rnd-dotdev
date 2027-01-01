@@ -378,7 +378,8 @@ func mergeDefaultAllowHosts(existing []string) []string {
 	return merged
 }
 
-func isDefaultAllowHost(host string) bool {
+// IsDefaultAllowHost reports whether host is one of dotdev's built-in default allowlisted hosts.
+func IsDefaultAllowHost(host string) bool {
 	norm := strings.ToLower(strings.TrimSpace(host))
 	for _, h := range defaultAllowHosts {
 		if strings.ToLower(strings.TrimSpace(h)) == norm {
@@ -386,6 +387,10 @@ func isDefaultAllowHost(host string) bool {
 		}
 	}
 	return false
+}
+
+func isDefaultAllowHost(host string) bool {
+	return IsDefaultAllowHost(host)
 }
 
 // AddAllowHost normalizes and adds raw to c.AllowHosts if not already present.

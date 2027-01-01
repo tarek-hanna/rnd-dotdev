@@ -30,6 +30,12 @@ Most workspace commands accept `-w` / `--workspace <workspace>` to target a work
 | `dotdev expose list` (`ls`) | List active exposed loopback port forwards for a workspace | `-w, --workspace <ws>` |
 | `dotdev expose stop [port...]` | Stop one or more (or `--all`) exposed port forwards | `-w, --workspace <ws>`, `--all` |
 
+## Mission Control Web Dashboard
+
+| Command | Description | Key Flags |
+|---|---|---|
+| `dotdev web` | Start the foreground Mission Control web dashboard on `127.0.0.1` with terminal QR/short-code pairing | `--port <port>` (default `7777`, auto-probes up to `7799`), `--remote` (expose privately via `tailscale serve` HTTPS), `--https-port <port>`, `--read-only` (reject mutating API calls with HTTP 403), `--no-open` (do not auto-open browser) |
+
 ## Host Editors
 
 | Command | Description | Key Flags |

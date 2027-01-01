@@ -10,6 +10,7 @@ packages:
   - build-essential
   - golang-go
   - just
+  - unzip
 
 network:
   allow_registries: true
@@ -22,12 +23,15 @@ network:
   #           /home/agent/.local/bin/copilot
   binaries:
     - /usr/bin/go
+    - /home/agent/.bun/bin/bun
     # - /home/agent/.local/share/fnm/node-versions/current/installation/bin/node
     # - /home/agent/.local/share/fnm/node-versions/current/installation/bin/npm
-    # - /home/agent/.bun/bin/bun
     # - /home/agent/.local/bin/uv
     # - /home/agent/.local/go/bin/go
     # - /home/agent/.dotnet/dotnet
+  ports:
+    - "5173"
+    - "7777"
 
 # OpenShell provider NAMES only (never raw secret values).
 # Omit or leave empty to attach all registered --global providers.

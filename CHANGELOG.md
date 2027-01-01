@@ -8,6 +8,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- `dotdev web` Mission Control web dashboard (`--port`, `--remote`, `--https-port`, `--read-only`, `--no-open`) embedded directly into the Go binary (`internal/web/` + `web/`), featuring stateless HMAC cookie auth with terminal/SVG QR and short-code pairing (`rsc.io/qr`), CSRF/Origin protection, live SSE log streaming, fleet/workspace lifecycle and port management, Git identity and global settings editors, mobile-friendly navigation, and Dark/Light/System themes.
+- Composed Go and Bun/JS `Justfile` recipes (`setup`, `fmt`, `lint`, `test`, `cover`, `build`, `dev-web`) and Bun CI/release/Dependabot integration.
 - `dotdev expose` command (`<port...>`, `list`, `stop [--all]`) and declarative `network.ports` in `.dotdev.yml` for loopback-only (`127.0.0.1`) port forwarding, started on `dotdev start`/`rebuild` (fails if binding fails), stopped on `stop`/`delete`, and displayed in `dotdev list` and `dotdev status`.
 - `dotdev logs` wrapper over `openshell logs` (`-w`, `--lines`, `--tail`, `--since`, `--source`, `--level`).
 - Secret redaction in `setCredentialScoped` error output so echoed provider values are never printed.
