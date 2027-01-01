@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "../api/client";
 import type { PairCodeResponse } from "../api/types";
 import { useToast } from "../context/ToastContext";
+import { ModalDialog } from "./ModalDialog";
 
 interface PairDeviceModalProps {
   open: boolean;
@@ -76,26 +77,7 @@ export function PairDeviceModal({ open, onClose }: PairDeviceModalProps) {
     };
   }, [open, data]);
 
-  useEffect(() => {
-    if (!open) {
-      return;
-    }
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => {
-      window.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [open, onClose]);
-
   const svgDataUrl = useMemo(() => (data ? buildSafeSvgDataUrl(data.svg) : null), [data]);
-
-  if (!open) {
-    return null;
-  }
 
   const expired = data !== null && remainingSeconds <= 0;
 
@@ -126,19 +108,14 @@ export function PairDeviceModal({ open, onClose }: PairDeviceModalProps) {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      <button
-        type="button"
-        aria-label="Close pair device dialog"
-        onClick={onClose}
-        className="fixed inset-0 bg-black/65 backdrop-blur-xs"
-      />
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="pair-device-title"
-        className="relative z-10 w-full max-w-md rounded-2xl border border-zinc-200 bg-white p-5 shadow-2xl dark:border-zinc-800 dark:bg-zinc-900"
-      >
+    <ModalDialog
+      open={open}
+      onClose={onClose}
+      labelledBy="pair-device-title"
+      maxWidthClassName="max-w-md"
+      backdropClassName="backdrop:bg-black/65 backdrop:backdrop-blur-xs"
+    >
+      <div className="w-full rounded-2xl border border-zinc-200 bg-white p-5 shadow-2xl dark:border-zinc-800 dark:bg-zinc-900">
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-sky-500/15 text-sky-500">
@@ -284,6 +261,6 @@ export function PairDeviceModal({ open, onClose }: PairDeviceModalProps) {
           ) : null}
         </div>
       </div>
-    </div>
+    </ModalDialog>
   );
 }

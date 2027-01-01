@@ -326,6 +326,16 @@ func RemoveSigningKey(dir string) error {
 	return SaveGHConfig(dir, cfg)
 }
 
+// GenerateIdentityGitconfig renders a gitconfig setting only [user] name and email
+// without SSH commit signing directives.
+func GenerateIdentityGitconfig(username, email string) string {
+	var b strings.Builder
+	b.WriteString("[user]\n")
+	fmt.Fprintf(&b, "\tname = %s\n", strings.TrimSpace(username))
+	fmt.Fprintf(&b, "\temail = %s\n", strings.TrimSpace(email))
+	return b.String()
+}
+
 // GenerateGitconfig renders the gitconfig enforcing SSH commit signing.
 func GenerateGitconfig(username, email, alias string) string {
 	var b strings.Builder
@@ -342,32 +352,41 @@ func GenerateGitconfig(username, email, alias string) string {
 	return b.String()
 }
 
-// SyncGHSigning pushes the effective GH signing key and gitconfig into the sandbox
-// over stdin (never on argv) and symlinks /home/agent/.gitconfig and /workspace/.gitconfig.
+// SyncGHSigning pushes the effective GH signing key (when configured) and
+// gitconfig into the sandbox over stdin (never on argv) and symlinks
+// /home/agent/.gitconfig and /workspace/.gitconfig.
 func (c *Client) SyncGHSigning(ctx context.Context) error {
+	return c.SyncGHConfig(ctx)
+}
+
+// SyncGHConfig pushes the effective Git identity (and SSH signing key when
+// configured) into the sandbox over stdin (never on argv) and symlinks
+// /home/agent/.gitconfig and /workspace/.gitconfig.
+func (c *Client) SyncGHConfig(ctx context.Context) error {
 	ghCfg, dir, err := ResolveEffectiveGHConfig(c.cfg.WorkspaceName)
 	if err != nil {
 		return err
 	}
-	if !ghCfg.HasSigningKey() || strings.TrimSpace(ghCfg.Username) == "" || strings.TrimSpace(ghCfg.Email) == "" {
+	username := strings.TrimSpace(ghCfg.Username)
+	email := strings.TrimSpace(ghCfg.Email)
+	if username == "" || email == "" {
 		return nil
 	}
-	if err := ValidateSigningAlias(ghCfg.Alias); err != nil {
-		return err
-	}
-	keyPath := GHKeyPath(dir, ghCfg.Alias)
-	privData, err := os.ReadFile(keyPath)
-	if err != nil {
-		return fmt.Errorf("read signing private key %s: %w", keyPath, err)
-	}
+
 	bin, err := LookPath()
 	if err != nil {
 		return err
 	}
 
-	writeRemote := func(remotePath string, content []byte, mode string) error {
-		script := fmt.Sprintf("mkdir -p %q && chmod 0700 %q && cat > %q && chmod %s %q",
-			SandboxSSHDir, SandboxSSHDir, remotePath, mode, remotePath)
+	writeRemote := func(remotePath string, content []byte, mode string, ensureSSHDir bool) error {
+		var script string
+		if ensureSSHDir {
+			script = fmt.Sprintf("mkdir -p %q && chmod 0700 %q && cat > %q && chmod %s %q",
+				SandboxSSHDir, SandboxSSHDir, remotePath, mode, remotePath)
+		} else {
+			script = fmt.Sprintf("mkdir -p %q && cat > %q && chmod %s %q",
+				DefaultConfigDir, remotePath, mode, remotePath)
+		}
 		// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
 		cmd := exec.CommandContext(ctx, bin,
 			"sandbox", "exec",
@@ -387,25 +406,40 @@ func (c *Client) SyncGHSigning(ctx context.Context) error {
 		return nil
 	}
 
-	remoteKey := SandboxSSHDir + "/" + ghCfg.Alias
-	if err := writeRemote(remoteKey, privData, "0600"); err != nil {
-		return err
-	}
-	if err := writeRemote(remoteKey+".pub", []byte(ghCfg.PubKey+"\n"), "0644"); err != nil {
-		return err
-	}
-	pubKey := strings.TrimSpace(ghCfg.PubKey)
-	if pubData, pubErr := os.ReadFile(keyPath + ".pub"); pubErr == nil && len(bytes.TrimSpace(pubData)) > 0 {
-		pubKey = strings.TrimSpace(string(pubData))
-	}
-	if pubKey != "" {
-		allowedSigners := fmt.Sprintf("%s %s\n", strings.TrimSpace(ghCfg.Email), pubKey)
-		if err := writeRemote(SandboxAllowedSignersPath, []byte(allowedSigners), "0644"); err != nil {
+	var gitconfig string
+	if ghCfg.HasSigningKey() {
+		if err := ValidateSigningAlias(ghCfg.Alias); err != nil {
 			return err
 		}
+		keyPath := GHKeyPath(dir, ghCfg.Alias)
+		privData, err := os.ReadFile(keyPath)
+		if err != nil {
+			return fmt.Errorf("read signing private key %s: %w", keyPath, err)
+		}
+
+		remoteKey := SandboxSSHDir + "/" + ghCfg.Alias
+		if err := writeRemote(remoteKey, privData, "0600", true); err != nil {
+			return err
+		}
+		if err := writeRemote(remoteKey+".pub", []byte(ghCfg.PubKey+"\n"), "0644", true); err != nil {
+			return err
+		}
+		pubKey := strings.TrimSpace(ghCfg.PubKey)
+		if pubData, pubErr := os.ReadFile(keyPath + ".pub"); pubErr == nil && len(bytes.TrimSpace(pubData)) > 0 {
+			pubKey = strings.TrimSpace(string(pubData))
+		}
+		if pubKey != "" {
+			allowedSigners := fmt.Sprintf("%s %s\n", email, pubKey)
+			if err := writeRemote(SandboxAllowedSignersPath, []byte(allowedSigners), "0644", true); err != nil {
+				return err
+			}
+		}
+		gitconfig = GenerateGitconfig(username, email, ghCfg.Alias)
+	} else {
+		gitconfig = GenerateIdentityGitconfig(username, email)
 	}
-	gitconfig := GenerateGitconfig(ghCfg.Username, ghCfg.Email, ghCfg.Alias)
-	if err := writeRemote(SandboxGitconfigPath, []byte(gitconfig), "0644"); err != nil {
+
+	if err := writeRemote(SandboxGitconfigPath, []byte(gitconfig), "0644", false); err != nil {
 		return err
 	}
 

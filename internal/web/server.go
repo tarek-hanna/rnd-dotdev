@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -30,10 +31,11 @@ type Options struct {
 	ReadOnly         bool
 	RemoteURL        string
 	LocalURL         string
-	SecureCookies    bool
 	EditorsAvailable *bool
 	StaticFS         fs.FS
 	SSEKeepalive     time.Duration
+	BaseContext      context.Context
+	OnRevoke         func(PairingCode)
 }
 
 // Server implements the Mission Control REST + SSE + SPA HTTP server.
@@ -43,9 +45,11 @@ type Server struct {
 	readOnly         bool
 	remoteURL        string
 	localURL         string
-	secureCookies    bool
+	localHostURL     *url.URL
 	editorsAvailable bool
 	sseKeepalive     time.Duration
+	baseCtx          context.Context
+	onRevoke         func(PairingCode)
 	handler          http.Handler
 }
 
@@ -76,16 +80,29 @@ func NewServer(opts Options) (*Server, error) {
 	if keepalive <= 0 {
 		keepalive = defaultSSEKeepalive
 	}
+	baseCtx := opts.BaseContext
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	localURL := strings.TrimRight(strings.TrimSpace(opts.LocalURL), "/")
+	var localHostURL *url.URL
+	if localURL != "" {
+		if u, err := url.Parse(localURL); err == nil && strings.EqualFold(u.Hostname(), "localhost") && u.Host != "" {
+			localHostURL = u
+		}
+	}
 
 	s := &Server{
 		svc:              svc,
 		auth:             auth,
 		readOnly:         opts.ReadOnly,
 		remoteURL:        strings.TrimRight(strings.TrimSpace(opts.RemoteURL), "/"),
-		localURL:         strings.TrimRight(strings.TrimSpace(opts.LocalURL), "/"),
-		secureCookies:    opts.SecureCookies,
+		localURL:         localURL,
+		localHostURL:     localHostURL,
 		editorsAvailable: editors,
 		sseKeepalive:     keepalive,
+		baseCtx:          baseCtx,
+		onRevoke:         opts.OnRevoke,
 	}
 
 	mux := http.NewServeMux()
@@ -162,6 +179,29 @@ func (s *Server) withMiddleware(next http.Handler) http.Handler {
 		h.Set("Referrer-Policy", "no-referrer")
 
 		isAPI := r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/")
+
+		// Isolate dashboard origin from 127.0.0.1:<port> sandbox forwards when
+		// LocalURL uses localhost so dotdev_session is never issued for 127.0.0.1.
+		if s.localHostURL != nil && isLoopbackIPv4Host(r.Host) {
+			if !isAPI && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+				target := &url.URL{
+					Scheme:   s.localHostURL.Scheme,
+					Host:     s.localHostURL.Host,
+					Path:     r.URL.Path,
+					RawPath:  r.URL.RawPath,
+					RawQuery: r.URL.RawQuery,
+				}
+				if target.Path == "" {
+					target.Path = "/"
+				}
+				http.Redirect(w, r, target.String(), http.StatusPermanentRedirect)
+				return
+			}
+			h.Set("Cache-Control", "no-store")
+			writeJSONError(w, http.StatusForbidden, fmt.Sprintf("Mission Control must be accessed via %s instead of 127.0.0.1", s.localURL))
+			return
+		}
+
 		if !isAPI {
 			next.ServeHTTP(w, r)
 			return
@@ -250,14 +290,15 @@ func sessionClaimsFromContext(ctx context.Context) *SessionClaims {
 	return claims
 }
 
-func (s *Server) shouldSetSecureCookie(r *http.Request) bool {
-	if s.secureCookies {
-		return true
+func isLoopbackIPv4Host(rawHost string) bool {
+	h := strings.TrimSpace(rawHost)
+	if h == "" {
+		return false
 	}
-	if s.detectRequestVia(r) == "remote" {
-		return true
+	if host, _, err := net.SplitHostPort(h); err == nil {
+		h = host
 	}
-	return false
+	return h == "127.0.0.1"
 }
 
 func (s *Server) detectRequestVia(r *http.Request) string {
@@ -299,7 +340,7 @@ func (s *Server) pairBaseURL(r *http.Request) string {
 	if r != nil && (r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")) {
 		scheme = "https"
 	}
-	host := "127.0.0.1:7777"
+	host := "localhost:7777"
 	if r != nil && strings.TrimSpace(r.Host) != "" {
 		host = r.Host
 	}

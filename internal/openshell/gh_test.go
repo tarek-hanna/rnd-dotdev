@@ -36,6 +36,24 @@ func TestIsDefaultHostAuthKey(t *testing.T) {
 	}
 }
 
+func TestGenerateIdentityGitconfig(t *testing.T) {
+	got := GenerateIdentityGitconfig("agent-bot", "bot@example.com")
+	for _, want := range []string{
+		"[user]",
+		"name = agent-bot",
+		"email = bot@example.com",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("identity gitconfig missing %q:\n%s", want, got)
+		}
+	}
+	for _, forbidden := range []string{"signingkey", "[gpg]", "[commit]", "gpgsign"} {
+		if strings.Contains(got, forbidden) {
+			t.Fatalf("identity gitconfig must not contain %q:\n%s", forbidden, got)
+		}
+	}
+}
+
 func TestGenerateGitconfig(t *testing.T) {
 	got := GenerateGitconfig("agent-bot", "bot@example.com", "signing_ed25519")
 	for _, want := range []string{
@@ -49,6 +67,90 @@ func TestGenerateGitconfig(t *testing.T) {
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("gitconfig missing %q:\n%s", want, got)
+		}
+	}
+}
+
+func TestSyncGHConfigIdentityOnlyAndSigning(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+
+	binDir := t.TempDir()
+	logFile := filepath.Join(t.TempDir(), "openshell.log")
+	fakeOpenshell := filepath.Join(binDir, "openshell")
+	script := `#!/bin/sh
+echo "ARGS:$*" >> "` + logFile + `"
+cat >> "` + logFile + `"
+echo "---END---" >> "` + logFile + `"
+`
+	if err := os.WriteFile(fakeOpenshell, []byte(script), 0o755); err != nil {
+		t.Fatalf("write fake openshell: %v", err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	ghDir, err := GHConfigDir("")
+	if err != nil {
+		t.Fatalf("GHConfigDir: %v", err)
+	}
+	// Case 1: identity-only (no signing key).
+	if err := SaveGHConfig(ghDir, &GHConfig{
+		Username: "Identity User",
+		Email:    "id@example.com",
+	}); err != nil {
+		t.Fatalf("SaveGHConfig identity-only: %v", err)
+	}
+
+	wsCfg := DefaultConfig().ForWorkspace("demo", "", nil, false, nil)
+	client := NewClient(wsCfg)
+	if err := client.SyncGHConfig(context.Background()); err != nil {
+		t.Fatalf("SyncGHConfig identity-only failed: %v", err)
+	}
+
+	rawLog, err := os.ReadFile(logFile)
+	if err != nil {
+		t.Fatalf("read openshell log: %v", err)
+	}
+	logStr := string(rawLog)
+	for _, want := range []string{
+		SandboxGitconfigPath,
+		"name = Identity User",
+		"email = id@example.com",
+		"ln -sfn \"/workspace/config/gitconfig\" /workspace/.gitconfig",
+		"ln -sfn \"/workspace/config/gitconfig\" /home/agent/.gitconfig",
+	} {
+		if !strings.Contains(logStr, want) {
+			t.Fatalf("identity-only sync log missing %q:\n%s", want, logStr)
+		}
+	}
+	if strings.Contains(logStr, "gpgsign = true") || strings.Contains(logStr, SandboxAllowedSignersPath) {
+		t.Fatalf("identity-only sync should not emit signing config:\n%s", logStr)
+	}
+
+	// Case 2: with signing key configured.
+	if err := os.WriteFile(logFile, nil, 0o644); err != nil {
+		t.Fatalf("truncate log: %v", err)
+	}
+	if _, err := CreateSigningKey(context.Background(), ghDir, "signing_ed25519", "Signer User", "signer@example.com"); err != nil {
+		t.Fatalf("CreateSigningKey: %v", err)
+	}
+	if err := client.SyncGHConfig(context.Background()); err != nil {
+		t.Fatalf("SyncGHConfig signing failed: %v", err)
+	}
+	rawLog, err = os.ReadFile(logFile)
+	if err != nil {
+		t.Fatalf("read openshell signing log: %v", err)
+	}
+	logStr = string(rawLog)
+	for _, want := range []string{
+		SandboxSSHDir + "/signing_ed25519",
+		SandboxAllowedSignersPath,
+		"name = Signer User",
+		"email = signer@example.com",
+		"gpgsign = true",
+		"ln -sfn \"/workspace/config/gitconfig\" /workspace/.gitconfig",
+	} {
+		if !strings.Contains(logStr, want) {
+			t.Fatalf("signing sync log missing %q:\n%s", want, logStr)
 		}
 	}
 }

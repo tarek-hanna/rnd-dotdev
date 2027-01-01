@@ -1,5 +1,5 @@
 import { AlertTriangle, X } from "lucide-react";
-import { useEffect } from "react";
+import { ModalDialog } from "./ModalDialog";
 
 interface ConfirmDialogProps {
   open: boolean;
@@ -24,40 +24,16 @@ export function ConfirmDialog({
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
-  useEffect(() => {
-    if (!open) {
-      return;
-    }
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !busy) {
-        onCancel();
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => {
-      window.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [open, busy, onCancel]);
-
-  if (!open) {
-    return null;
-  }
-
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      <button
-        type="button"
-        aria-label="Close confirmation dialog"
-        disabled={busy}
-        onClick={onCancel}
-        className="fixed inset-0 bg-black/60 backdrop-blur-xs"
-      />
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="confirm-dialog-title"
-        className="relative z-10 w-full max-w-md rounded-2xl border border-zinc-200 bg-white p-5 shadow-2xl dark:border-zinc-800 dark:bg-zinc-900"
-      >
+    <ModalDialog
+      open={open}
+      onClose={onCancel}
+      labelledBy="confirm-dialog-title"
+      disableClose={busy}
+      maxWidthClassName="max-w-md"
+      backdropClassName="backdrop:bg-black/60 backdrop:backdrop-blur-xs"
+    >
+      <div className="w-full rounded-2xl border border-zinc-200 bg-white p-5 shadow-2xl dark:border-zinc-800 dark:bg-zinc-900">
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-start gap-3">
             {tone === "danger" ? (
@@ -111,6 +87,6 @@ export function ConfirmDialog({
           </button>
         </div>
       </div>
-    </div>
+    </ModalDialog>
   );
 }

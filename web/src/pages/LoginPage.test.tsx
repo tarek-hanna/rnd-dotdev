@@ -4,6 +4,16 @@ import { AuthProvider } from "../context/AuthContext";
 import { RouterProvider } from "../context/RouterContext";
 import { LoginPage } from "./LoginPage";
 
+function resolveRequestUrl(input: RequestInfo | URL): string {
+  if (typeof input === "string") {
+    return input;
+  }
+  if (input instanceof URL) {
+    return input.toString();
+  }
+  return input.url;
+}
+
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -36,7 +46,7 @@ describe("LoginPage", () => {
 
     let paired = false;
     const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-      const url = typeof input === "string" ? input : input.toString();
+      const url = resolveRequestUrl(input);
       if (url === "/api/auth/me") {
         return jsonResponse({
           authenticated: paired,
@@ -77,7 +87,7 @@ describe("LoginPage", () => {
 
   it("submits manual short code and displays rate-limit feedback on HTTP 429", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-      const url = typeof input === "string" ? input : input.toString();
+      const url = resolveRequestUrl(input);
       if (url === "/api/auth/me") {
         return jsonResponse({
           authenticated: false,

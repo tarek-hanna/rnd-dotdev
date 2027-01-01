@@ -84,7 +84,7 @@ creds:
 - **Default egress `binaries`:** `/usr/bin/curl`, `/usr/bin/git`, `/usr/bin/gh`, `/home/agent/.opencode/bin/opencode`, `/home/agent/.local/bin/agy`, `/home/agent/.local/bin/copilot`
 - **Default egress `allow_hosts`:**
   - GitHub & Copilot: `github.com`, `api.github.com`, `raw.githubusercontent.com`, `release-assets.githubusercontent.com`, `api.githubcopilot.com`, `copilot-proxy.githubusercontent.com`
-  - OpenRouter & OpenCode: `openrouter.ai`, `opencode.ai`, `models.opencode.ai`, `registry.npmjs.org`
+  - OpenRouter & OpenCode: `openrouter.ai`, `opencode.ai`, `models.opencode.ai`, `registry.npmjs.org` (emitted with L4 pass-through `port: 443`, `tls: skip` without `protocol`/`enforcement`/`access` so OpenShell skips TLS termination and HTTP `%2f` path rejection for scoped npm packages while still enforcing host, port, and binary allowlists)
   - Antigravity / Google: `antigravity.google`, `antigravity-cli-auto-updater-974169037036.us-central1.run.app`, `storage.googleapis.com`, `generativelanguage.googleapis.com`, `oauth2.googleapis.com`, `play.googleapis.com`, `daily-cloudcode-pa.googleapis.com`, `cloudcode-pa.googleapis.com`, `www.googleapis.com`, `aicode.googleapis.com`
 
 ## Mission Control Web Dashboard (`dotdev web`)
@@ -92,7 +92,8 @@ creds:
 `dotdev web` is **stateless** with respect to authentication and stores no session or pairing files on disk:
 
 - The 32-byte HMAC-SHA256 signing key and single-use pairing tokens/short codes are held strictly in memory (restarting `dotdev web` or revoking sessions rotates the key and invalidates all paired browsers).
-- Paired browsers receive an `HttpOnly; SameSite=Strict` `dotdev_session` cookie (12-hour TTL, plus `Secure` over HTTPS/`--remote`).
+- The HTTP listener binds strictly to `127.0.0.1:<port>`, while the dashboard origin is isolated on `http://localhost:<port>` (requests to `127.0.0.1` redirect `GET`/`HEAD` to `localhost` and reject API/mutating calls with `403` so `dotdev_session` is never shared with `127.0.0.1:<port>` sandbox forwards).
+- Paired browsers receive an `HttpOnly; Secure; SameSite=Strict` `dotdev_session` cookie (12-hour TTL; modern browsers treat `http://localhost` as a Secure Context).
 - Settings edits made through the dashboard update `~/.config/dotdev/openshell/config.json` and push updated `policy.yaml` live to running workspaces; Git identity updates write to `~/.config/dotdev/openshell/gh/`.
 - Raw credential values and SSH private keys are never exposed over HTTP.
 

@@ -57,14 +57,27 @@ func TestListenLoopbackWebAndBanner(t *testing.T) {
 	}
 
 	var buf bytes.Buffer
-	printWebBanner(&buf, "http://127.0.0.1:7777", "https://mac.ts.net:8443", true, web.PairingCode{
+	printWebBanner(&buf, "http://localhost:7777", "https://mac.ts.net:8443", true, web.PairingCode{
 		ShortCode: "ABCD-EFGH",
 		ExpiresAt: time.Now().Add(5 * time.Minute),
 	}, "QR\n")
 	out := buf.String()
-	for _, want := range []string{"http://127.0.0.1:7777", "https://mac.ts.net:8443", "read-only", "ABCD-EFGH", "QR"} {
+	for _, want := range []string{"http://localhost:7777", "https://mac.ts.net:8443", "read-only", "ABCD-EFGH", "QR"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("banner missing %q:\n%s", want, out)
+		}
+	}
+
+	var revokeBuf bytes.Buffer
+	printRevokePairing(&revokeBuf, web.PairingCode{
+		ShortCode: "WXYZ-1234",
+		URL:       "http://localhost:7777/login#code=testtoken",
+		ExpiresAt: time.Now().Add(5 * time.Minute),
+	})
+	revokeOut := revokeBuf.String()
+	for _, want := range []string{"All sessions were revoked", "WXYZ-1234", "Scan QR code"} {
+		if !strings.Contains(revokeOut, want) {
+			t.Fatalf("revoke pairing output missing %q:\n%s", want, revokeOut)
 		}
 	}
 }

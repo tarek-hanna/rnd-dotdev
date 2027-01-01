@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { streamWorkspaceAction } from "../api/sse";
 import type { WorkspaceAction } from "../api/types";
 import { useToast } from "../context/ToastContext";
+import { ModalDialog } from "./ModalDialog";
 
 interface OutputLine {
   id: number;
@@ -120,19 +121,14 @@ export function ActionOutputModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6">
-      <button
-        type="button"
-        aria-label="Close action output dialog"
-        onClick={onClose}
-        className="fixed inset-0 bg-black/70 backdrop-blur-xs"
-      />
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="action-output-title"
-        className="relative z-10 flex max-h-[85vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-2xl dark:border-zinc-800 dark:bg-zinc-900"
-      >
+    <ModalDialog
+      open={open}
+      onClose={onClose}
+      labelledBy="action-output-title"
+      maxWidthClassName="max-w-3xl"
+      backdropClassName="backdrop:bg-black/70 backdrop:backdrop-blur-xs"
+    >
+      <div className="flex max-h-[85vh] w-full flex-col overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-2xl dark:border-zinc-800 dark:bg-zinc-900">
         <div className="flex items-center justify-between border-b border-zinc-200 px-5 py-3.5 dark:border-zinc-800">
           <div className="flex items-center gap-2.5">
             <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-sky-500/15 text-sky-500">
@@ -203,7 +199,10 @@ export function ActionOutputModal({
 
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-zinc-200 bg-zinc-50 px-5 py-3 dark:border-zinc-800 dark:bg-zinc-900/80">
           <p className="truncate text-xs text-zinc-600 dark:text-zinc-400">
-            {summary || (phase === "running" ? "Running command on host…" : "")}
+            {summary ||
+              (phase === "running"
+                ? "Running on host — closing detaches viewer without cancelling…"
+                : "")}
           </p>
           <div className="flex items-center gap-2">
             <button
@@ -224,6 +223,6 @@ export function ActionOutputModal({
           </div>
         </div>
       </div>
-    </div>
+    </ModalDialog>
   );
 }

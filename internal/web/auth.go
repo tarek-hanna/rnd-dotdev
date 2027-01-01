@@ -55,11 +55,12 @@ type pairingRecord struct {
 // AuthManager manages stateless HMAC-SHA256 session cookies and in-memory
 // single-use pairing credentials with sliding-window IP rate limiting.
 type AuthManager struct {
-	mu         sync.RWMutex
-	signingKey []byte
-	pairings   []pairingRecord
-	failures   map[string][]time.Time
-	now        func() time.Time
+	mu           sync.RWMutex
+	signingKey   []byte
+	pairings     []pairingRecord
+	failures     map[string][]time.Time
+	revocationCh chan struct{}
+	now          func() time.Time
 }
 
 // NewAuthManager creates an AuthManager with a fresh 32-byte random HMAC key.
@@ -69,10 +70,19 @@ func NewAuthManager() (*AuthManager, error) {
 		return nil, fmt.Errorf("generate signing key: %w", err)
 	}
 	return &AuthManager{
-		signingKey: key,
-		failures:   make(map[string][]time.Time),
-		now:        time.Now,
+		signingKey:   key,
+		failures:     make(map[string][]time.Time),
+		revocationCh: make(chan struct{}),
+		now:          time.Now,
 	}, nil
+}
+
+// RevocationNotify returns a channel that is closed the next time RevokeAll is called.
+func (a *AuthManager) RevocationNotify() <-chan struct{} {
+	a.mu.RLock()
+	ch := a.revocationCh
+	a.mu.RUnlock()
+	return ch
 }
 
 // GeneratePairing creates a fresh single-use pairing token, 8-character
@@ -169,7 +179,8 @@ func (a *AuthManager) RedeemPairing(clientIP, rawCode string) (ok bool, rateLimi
 }
 
 // IssueSessionCookie signs a new stateless session cookie with a 12-hour TTL.
-func (a *AuthManager) IssueSessionCookie(via string, secure bool) (*http.Cookie, time.Time, error) {
+// Secure is always true (modern browsers treat http://localhost as a Secure Context).
+func (a *AuthManager) IssueSessionCookie(via string) (*http.Cookie, time.Time, error) {
 	if via != "remote" {
 		via = "local"
 	}
@@ -200,7 +211,7 @@ func (a *AuthManager) IssueSessionCookie(via string, secure bool) (*http.Cookie,
 		Value:    payload + "." + sigB64,
 		Path:     "/",
 		HttpOnly: true,
-		Secure:   secure,
+		Secure:   true,
 		SameSite: http.SameSiteStrictMode,
 		Expires:  exp,
 		MaxAge:   int(SessionTTL.Seconds()),
@@ -209,13 +220,13 @@ func (a *AuthManager) IssueSessionCookie(via string, secure bool) (*http.Cookie,
 }
 
 // ClearSessionCookie returns an expired cookie that clears dotdev_session.
-func (a *AuthManager) ClearSessionCookie(secure bool) *http.Cookie {
+func (a *AuthManager) ClearSessionCookie() *http.Cookie {
 	return &http.Cookie{
 		Name:     SessionCookieName,
 		Value:    "",
 		Path:     "/",
 		HttpOnly: true,
-		Secure:   secure,
+		Secure:   true,
 		SameSite: http.SameSiteStrictMode,
 		Expires:  time.Unix(0, 0).UTC(),
 		MaxAge:   -1,
@@ -272,7 +283,8 @@ func (a *AuthManager) VerifySession(r *http.Request) (*SessionClaims, bool) {
 }
 
 // RevokeAll rotates the in-memory 32-byte signing key (immediately invalidating
-// all issued session cookies) and clears all pending pairing codes.
+// all issued session cookies), notifies active revocation watchers, and clears
+// all pending pairing codes.
 func (a *AuthManager) RevokeAll() error {
 	newKey, err := randomBytes(32)
 	if err != nil {
@@ -281,6 +293,8 @@ func (a *AuthManager) RevokeAll() error {
 	a.mu.Lock()
 	a.signingKey = newKey
 	a.pairings = nil
+	close(a.revocationCh)
+	a.revocationCh = make(chan struct{})
 	a.mu.Unlock()
 	return nil
 }
@@ -372,6 +386,9 @@ func normalizeClientIP(raw string) string {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return "unknown"
+	}
+	if strings.HasPrefix(s, "ts:") || strings.HasPrefix(s, "xff:") {
+		return s
 	}
 	if host, _, err := net.SplitHostPort(s); err == nil && host != "" {
 		return host

@@ -160,6 +160,7 @@ type ProfileResponse struct {
 	PubKey        string      `json:"pubKey"`
 	HasSigningKey bool        `json:"hasSigningKey"`
 	Session       SessionInfo `json:"session"`
+	Warnings      []string    `json:"warnings,omitempty"`
 }
 
 // UpdateGitIdentityRequest is the request body for PUT /api/profile/git.
@@ -179,6 +180,7 @@ type SettingsResponse struct {
 	Image           string          `json:"image"`
 	AllowRegistries bool            `json:"allowRegistries"`
 	AllowHosts      []AllowHostItem `json:"allowHosts"`
+	Warnings        []string        `json:"warnings,omitempty"`
 }
 
 // UpdateSettingsRequest is the request body for PUT /api/settings.

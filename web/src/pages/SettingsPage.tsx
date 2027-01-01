@@ -1,4 +1,5 @@
 import {
+  AlertTriangle,
   Box,
   CheckCircle2,
   Globe,
@@ -13,6 +14,7 @@ import {
   Stethoscope,
   Sun,
   Trash2,
+  X,
   XCircle,
 } from "lucide-react";
 import { type FormEvent, useCallback, useEffect, useState } from "react";
@@ -64,8 +66,24 @@ export function SettingsPage() {
   const [savingImage, setSavingImage] = useState<boolean>(false);
   const [togglingRegistries, setTogglingRegistries] = useState<boolean>(false);
   const [runningDoctor, setRunningDoctor] = useState<boolean>(false);
+  const [syncWarnings, setSyncWarnings] = useState<string[]>([]);
 
   const readOnly = Boolean(auth?.readOnly || sysInfo?.readOnly);
+
+  const reportMutationResult = (warnings: string[] | undefined, successMessage: string) => {
+    const cleaned = Array.from(
+      new Set((warnings ?? []).map((item) => item.trim()).filter((item) => item.length > 0)),
+    );
+    setSyncWarnings(cleaned);
+    if (cleaned.length > 0) {
+      pushToast(
+        `${successMessage} (${cleaned.length} sync warning${cleaned.length === 1 ? "" : "s"})`,
+        "warning",
+      );
+    } else {
+      pushToast(successMessage, "success");
+    }
+  };
 
   const loadAll = useCallback(async () => {
     setError("");
@@ -102,7 +120,7 @@ export function SettingsPage() {
       const updated = await api.addAllowHost(host);
       setSettings(updated);
       setNewHost("");
-      pushToast(`Added ${host} and synced live policy`, "success");
+      reportMutationResult(updated.warnings, `Added ${host} and synced live policy`);
     } catch (err) {
       pushToast(err instanceof Error ? err.message : "Failed to add allowed host", "error");
     } finally {
@@ -115,7 +133,7 @@ export function SettingsPage() {
     try {
       const updated = await api.removeAllowHost(host);
       setSettings(updated);
-      pushToast(`Removed ${host} and synced live policy`, "success");
+      reportMutationResult(updated.warnings, `Removed ${host} and synced live policy`);
     } catch (err) {
       pushToast(err instanceof Error ? err.message : "Failed to remove host", "error");
     } finally {
@@ -133,9 +151,9 @@ export function SettingsPage() {
         allowRegistries: !settings.allowRegistries,
       });
       setSettings(updated);
-      pushToast(
+      reportMutationResult(
+        updated.warnings,
         `Package registries ${updated.allowRegistries ? "enabled" : "disabled"}`,
-        "success",
       );
     } catch (err) {
       pushToast(
@@ -158,7 +176,7 @@ export function SettingsPage() {
       const updated = await api.updateSettings({ image: nextImage });
       setSettings(updated);
       setImageInput(updated.image);
-      pushToast("Default sandbox image updated", "success");
+      reportMutationResult(updated.warnings, "Default sandbox image updated");
     } catch (err) {
       pushToast(err instanceof Error ? err.message : "Failed to update image", "error");
     } finally {
@@ -212,6 +230,36 @@ export function SettingsPage() {
           health.
         </p>
       </div>
+
+      {syncWarnings.length > 0 ? (
+        <div
+          role="alert"
+          className="flex items-start justify-between gap-3 rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4 text-xs text-amber-800 dark:text-amber-200"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
+            <div className="space-y-1">
+              <p className="font-semibold">
+                Settings saved, but live sync reported warning{syncWarnings.length === 1 ? "" : "s"}
+                :
+              </p>
+              <ul className="list-disc space-y-0.5 pl-4 font-mono">
+                {syncWarnings.map((warning) => (
+                  <li key={warning}>{warning}</li>
+                ))}
+              </ul>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSyncWarnings([])}
+            aria-label="Dismiss warnings"
+            className="rounded p-1 text-amber-700/70 hover:bg-amber-500/20 hover:text-amber-900 dark:text-amber-300/70 dark:hover:text-amber-100"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      ) : null}
 
       {/* Theme Appearance Card */}
       <section className="rounded-2xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-zinc-900/75">

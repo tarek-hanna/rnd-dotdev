@@ -583,6 +583,14 @@ func GeneratePolicyYAML(c *Config) string {
 	hosts := c.EffectiveAllowHosts()
 	endpoints := make([]map[string]any, 0, len(hosts))
 	for _, h := range hosts {
+		if h == "registry.npmjs.org" {
+			endpoints = append(endpoints, map[string]any{
+				"host": h,
+				"port": 443,
+				"tls":  "skip",
+			})
+			continue
+		}
 		endpoints = append(endpoints, map[string]any{
 			"host":        h,
 			"port":        443,

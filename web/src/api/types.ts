@@ -154,6 +154,7 @@ export interface ProfileResponse {
   pubKey: string;
   hasSigningKey: boolean;
   session: ProfileSession;
+  warnings?: string[];
 }
 
 export interface UpdateGitProfileRequest {
@@ -165,6 +166,7 @@ export interface UpdateGitProfileResponse {
   ok?: boolean;
   username: string;
   email: string;
+  warnings?: string[];
 }
 
 export interface AllowHostEntry {
@@ -176,6 +178,7 @@ export interface SettingsResponse {
   image: string;
   allowRegistries: boolean;
   allowHosts: AllowHostEntry[];
+  warnings?: string[];
 }
 
 export interface UpdateSettingsRequest {

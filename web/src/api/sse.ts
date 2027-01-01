@@ -107,7 +107,7 @@ export async function streamWorkspaceAction(
   }
 
   if (!response.body) {
-    callbacks.onDone({ ok: true, message: `${action} completed` });
+    callbacks.onError("Connection closed before action completed");
     return;
   }
 
@@ -148,18 +148,22 @@ export async function streamWorkspaceAction(
       } else if (evt.event === "error") {
         settled = true;
         callbacks.onError(evt.data);
+      } else if (evt.event === "done") {
+        settled = true;
+        callbacks.onDone({ ok: true, message: evt.data || `${action} completed` });
       }
     }
   };
 
   try {
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) {
-        break;
+    let done = false;
+    while (!done) {
+      const chunk = await reader.read();
+      done = chunk.done;
+      if (chunk.value) {
+        buffer += decoder.decode(chunk.value, { stream: true });
+        buffer = parseSseFrames(buffer, handleEvent);
       }
-      buffer += decoder.decode(value, { stream: true });
-      buffer = parseSseFrames(buffer, handleEvent);
     }
 
     buffer += decoder.decode();
@@ -167,8 +171,8 @@ export async function streamWorkspaceAction(
       parseSseFrames(`${buffer}\n\n`, handleEvent);
     }
 
-    if (!settled) {
-      callbacks.onDone({ ok: true, message: `${action} finished` });
+    if (!settled && !signal?.aborted) {
+      callbacks.onError("Connection closed before action completed");
     }
   } finally {
     reader.releaseLock();
@@ -214,9 +218,13 @@ export function subscribeLogStream(
     handlers.onOpen?.();
   });
 
-  source.addEventListener("log", (event: MessageEvent<string>) => {
+  source.addEventListener("log", (event: Event) => {
+    const messageEvent = event as MessageEvent<string>;
+    if (typeof messageEvent.data !== "string") {
+      return;
+    }
     try {
-      const parsed = JSON.parse(event.data) as { line?: string };
+      const parsed = JSON.parse(messageEvent.data) as { line?: string };
       if (typeof parsed.line === "string") {
         handlers.onLog(parsed.line);
         return;
@@ -224,7 +232,7 @@ export function subscribeLogStream(
     } catch {
       // Raw fallback when payload is not JSON.
     }
-    handlers.onLog(event.data);
+    handlers.onLog(messageEvent.data);
   });
 
   source.addEventListener("done", () => {

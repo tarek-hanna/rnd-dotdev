@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 )
 
 func (s *Server) handleListWorkspaces(w http.ResponseWriter, r *http.Request) {
@@ -126,31 +127,154 @@ func acceptsEventStream(r *http.Request) bool {
 }
 
 func (s *Server) runStreamableAction(w http.ResponseWriter, r *http.Request, fn func(ctx context.Context, out io.Writer) error) {
+	actionCtx := s.baseCtx
+	if actionCtx == nil {
+		actionCtx = context.Background()
+	}
+
 	if !acceptsEventStream(r) {
-		var buf bytes.Buffer
-		if err := fn(r.Context(), &buf); err != nil {
-			writeServiceError(w, err)
+		type actionOutcome struct {
+			output string
+			err    error
+		}
+		resCh := make(chan actionOutcome, 1)
+		go func() {
+			var buf bytes.Buffer
+			err := fn(actionCtx, &buf)
+			resCh <- actionOutcome{output: buf.String(), err: err}
+		}()
+
+		select {
+		case <-r.Context().Done():
+			return
+		case res := <-resCh:
+			if res.err != nil {
+				writeServiceError(w, res.err)
+				return
+			}
+			writeJSON(w, http.StatusOK, ActionResult{
+				Status: "ok",
+				Output: res.output,
+			})
 			return
 		}
-		writeJSON(w, http.StatusOK, ActionResult{
-			Status: "ok",
-			Output: buf.String(),
-		})
-		return
 	}
 
 	sse := newSSEWriter(w)
 	sse.startHeaders()
 
-	lw := newSSELineWriter(sse, "stdout")
-	err := fn(r.Context(), lw)
-	lw.Flush()
+	lw := newDetachableLineWriter()
+	errCh := make(chan error, 1)
+	go func() {
+		err := fn(actionCtx, lw)
+		lw.FlushAndClose()
+		errCh <- err
+	}()
 
-	if err != nil {
-		sse.writeEvent("error", map[string]string{"error": err.Error()})
+	ticker := time.NewTicker(s.sseKeepalive)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-r.Context().Done():
+			lw.Detach()
+			return
+		case line, ok := <-lw.ch:
+			if !ok {
+				err := <-errCh
+				if err != nil {
+					sse.writeEvent("error", map[string]string{"error": err.Error()})
+					return
+				}
+				sse.writeEvent("done", map[string]string{"status": "ok"})
+				return
+			}
+			sse.writeEvent("log", map[string]string{
+				"stream": "stdout",
+				"line":   line,
+			})
+		case <-ticker.C:
+			sse.writePing()
+		}
+	}
+}
+
+type detachableLineWriter struct {
+	mu       sync.Mutex
+	closed   bool
+	detached bool
+	detachCh chan struct{}
+	ch       chan string
+	buf      bytes.Buffer
+}
+
+func newDetachableLineWriter() *detachableLineWriter {
+	return &detachableLineWriter{
+		detachCh: make(chan struct{}),
+		ch:       make(chan string, 128),
+	}
+}
+
+func (dw *detachableLineWriter) Write(p []byte) (int, error) {
+	var lines []string
+	dw.mu.Lock()
+	if dw.detached || dw.closed {
+		dw.mu.Unlock()
+		return len(p), nil
+	}
+	dw.buf.Write(p)
+	for {
+		data := dw.buf.Bytes()
+		idx := bytes.IndexByte(data, '\n')
+		if idx < 0 {
+			break
+		}
+		lines = append(lines, strings.TrimRight(string(data[:idx]), "\r"))
+		dw.buf.Next(idx + 1)
+	}
+	dw.mu.Unlock()
+
+	for _, line := range lines {
+		select {
+		case dw.ch <- line:
+		case <-dw.detachCh:
+			return len(p), nil
+		}
+	}
+	return len(p), nil
+}
+
+func (dw *detachableLineWriter) FlushAndClose() {
+	var rem string
+	dw.mu.Lock()
+	if dw.closed {
+		dw.mu.Unlock()
 		return
 	}
-	sse.writeEvent("done", map[string]string{"status": "ok"})
+	if !dw.detached && dw.buf.Len() > 0 {
+		rem = strings.TrimRight(dw.buf.String(), "\r")
+		dw.buf.Reset()
+	}
+	dw.closed = true
+	dw.mu.Unlock()
+
+	if rem != "" {
+		select {
+		case dw.ch <- rem:
+		case <-dw.detachCh:
+		}
+	}
+	close(dw.ch)
+}
+
+func (dw *detachableLineWriter) Detach() {
+	dw.mu.Lock()
+	if !dw.detached {
+		dw.detached = true
+		dw.buf.Reset()
+		close(dw.detachCh)
+	}
+	dw.mu.Unlock()
 }
 
 type sseWriter struct {

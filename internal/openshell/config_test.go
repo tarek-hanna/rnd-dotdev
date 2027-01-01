@@ -255,6 +255,57 @@ func TestGenerateYAMLAndTOML(t *testing.T) {
 	}
 }
 
+func TestGeneratePolicyYAMLNpmjsL4Passthrough(t *testing.T) {
+	cfg := DefaultConfig()
+	policy := GeneratePolicyYAML(cfg)
+
+	var parsed struct {
+		NetworkPolicies map[string]struct {
+			Endpoints []map[string]any `yaml:"endpoints"`
+		} `yaml:"network_policies"`
+	}
+	if err := yaml.Unmarshal([]byte(policy), &parsed); err != nil {
+		t.Fatalf("unmarshal policy YAML: %v\n%s", err, policy)
+	}
+
+	endpoints := parsed.NetworkPolicies["allow_hosts"].Endpoints
+	if len(endpoints) == 0 {
+		t.Fatalf("expected allow_hosts endpoints in policy YAML:\n%s", policy)
+	}
+
+	var npmEP, ghEP map[string]any
+	for _, ep := range endpoints {
+		switch ep["host"] {
+		case "registry.npmjs.org":
+			npmEP = ep
+		case "api.github.com":
+			ghEP = ep
+		}
+	}
+
+	if npmEP == nil {
+		t.Fatalf("missing registry.npmjs.org endpoint in policy YAML:\n%s", policy)
+	}
+	if npmEP["tls"] != "skip" || npmEP["port"] != 443 {
+		t.Fatalf("registry.npmjs.org endpoint = %#v, want port=443 and tls=skip", npmEP)
+	}
+	for _, forbidden := range []string{"protocol", "enforcement", "access"} {
+		if _, exists := npmEP[forbidden]; exists {
+			t.Fatalf("registry.npmjs.org endpoint must omit %q, got %#v", forbidden, npmEP)
+		}
+	}
+
+	if ghEP == nil {
+		t.Fatalf("missing api.github.com endpoint in policy YAML:\n%s", policy)
+	}
+	if ghEP["protocol"] != "rest" || ghEP["enforcement"] != "enforce" || ghEP["access"] != "full" || ghEP["port"] != 443 {
+		t.Fatalf("api.github.com endpoint = %#v, want protocol=rest, enforcement=enforce, access=full, port=443", ghEP)
+	}
+	if _, exists := ghEP["tls"]; exists {
+		t.Fatalf("api.github.com endpoint should not set tls, got %#v", ghEP)
+	}
+}
+
 func TestWriteBootstrapFilesTo(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "bootstrap")
 	cfg := DefaultConfig()
