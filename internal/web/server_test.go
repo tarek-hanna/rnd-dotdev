@@ -1,0 +1,773 @@
+package web
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"testing/fstest"
+	"time"
+)
+
+type mockService struct {
+	doctorChecks []DoctorCheckItem
+	doctorOK     bool
+	doctorErr    error
+
+	workspaces []WorkspaceSummary
+	detail     *WorkspaceDetail
+	getErr     error
+
+	startFn    func(ctx context.Context, name string, out io.Writer) error
+	stopErr    error
+	stopAll    *StopAllResult
+	restartErr error
+	rebuildFn  func(ctx context.Context, name string, out io.Writer) error
+	editorErr  error
+
+	ports          []PortItem
+	exposeErr      error
+	stopPortErr    error
+	stopAllPortErr error
+
+	logsFn func(ctx context.Context, opts LogsStreamOptions, stdout, stderr io.Writer) error
+
+	profile    *ProfileResponse
+	profileErr error
+
+	settings    *SettingsResponse
+	settingsErr error
+
+	lastEditorTarget string
+	lastStoppedPort  int
+	stoppedAllPorts  bool
+	lastAddedHost    string
+	lastRemovedHost  string
+	lastLogsOpts     LogsStreamOptions
+}
+
+func (m *mockService) Doctor(_ context.Context) ([]DoctorCheckItem, bool, error) {
+	return m.doctorChecks, m.doctorOK, m.doctorErr
+}
+
+func (m *mockService) ListWorkspaces(_ context.Context) ([]WorkspaceSummary, error) {
+	return m.workspaces, nil
+}
+
+func (m *mockService) GetWorkspace(_ context.Context, _ string) (*WorkspaceDetail, error) {
+	if m.getErr != nil {
+		return nil, m.getErr
+	}
+	return m.detail, nil
+}
+
+func (m *mockService) StartWorkspace(ctx context.Context, name string, out io.Writer) error {
+	if m.startFn != nil {
+		return m.startFn(ctx, name, out)
+	}
+	_, _ = fmt.Fprintf(out, "starting %s\nstarted %s\n", name, name)
+	return nil
+}
+
+func (m *mockService) StopWorkspace(_ context.Context, _ string) error {
+	return m.stopErr
+}
+
+func (m *mockService) StopAllWorkspaces(_ context.Context) (*StopAllResult, error) {
+	if m.stopAll != nil {
+		return m.stopAll, nil
+	}
+	return &StopAllResult{Stopped: []string{"demo"}, Skipped: []string{}}, nil
+}
+
+func (m *mockService) RestartWorkspace(_ context.Context, _ string) error {
+	return m.restartErr
+}
+
+func (m *mockService) RebuildWorkspace(ctx context.Context, name string, out io.Writer) error {
+	if m.rebuildFn != nil {
+		return m.rebuildFn(ctx, name, out)
+	}
+	_, _ = fmt.Fprintf(out, "rebuilding %s\nrebuilt %s\n", name, name)
+	return nil
+}
+
+func (m *mockService) OpenEditor(_ context.Context, _, target string) error {
+	m.lastEditorTarget = target
+	return m.editorErr
+}
+
+func (m *mockService) ListPorts(_ context.Context, _ string) ([]PortItem, error) {
+	return m.ports, nil
+}
+
+func (m *mockService) ExposePorts(_ context.Context, _ string, _ []string) ([]PortItem, error) {
+	if m.exposeErr != nil {
+		return nil, m.exposeErr
+	}
+	return m.ports, nil
+}
+
+func (m *mockService) StopPort(_ context.Context, _ string, hostPort int) error {
+	m.lastStoppedPort = hostPort
+	return m.stopPortErr
+}
+
+func (m *mockService) StopAllPorts(_ context.Context, _ string) error {
+	m.stoppedAllPorts = true
+	return m.stopAllPortErr
+}
+
+func (m *mockService) StreamLogs(ctx context.Context, opts LogsStreamOptions, stdout, stderr io.Writer) error {
+	m.lastLogsOpts = opts
+	if m.logsFn != nil {
+		return m.logsFn(ctx, opts, stdout, stderr)
+	}
+	_, _ = io.WriteString(stdout, "line 1\nline 2\n")
+	_, _ = io.WriteString(stderr, "warn 1\n")
+	return nil
+}
+
+func (m *mockService) GetProfile(_ context.Context) (*ProfileResponse, error) {
+	if m.profileErr != nil {
+		return nil, m.profileErr
+	}
+	cp := *m.profile
+	return &cp, nil
+}
+
+func (m *mockService) UpdateGitIdentity(_ context.Context, username, email string) (*ProfileResponse, error) {
+	if m.profileErr != nil {
+		return nil, m.profileErr
+	}
+	m.profile.Username = username
+	m.profile.Email = email
+	cp := *m.profile
+	return &cp, nil
+}
+
+func (m *mockService) GetSettings(_ context.Context) (*SettingsResponse, error) {
+	if m.settingsErr != nil {
+		return nil, m.settingsErr
+	}
+	return m.settings, nil
+}
+
+func (m *mockService) UpdateSettings(_ context.Context, req UpdateSettingsRequest) (*SettingsResponse, error) {
+	if m.settingsErr != nil {
+		return nil, m.settingsErr
+	}
+	if req.Image != nil {
+		m.settings.Image = *req.Image
+	}
+	if req.AllowRegistries != nil {
+		m.settings.AllowRegistries = *req.AllowRegistries
+	}
+	return m.settings, nil
+}
+
+func (m *mockService) AddAllowHost(_ context.Context, host string) (*SettingsResponse, error) {
+	m.lastAddedHost = host
+	if m.settingsErr != nil {
+		return nil, m.settingsErr
+	}
+	m.settings.AllowHosts = append(m.settings.AllowHosts, AllowHostItem{Host: host, IsDefault: false})
+	return m.settings, nil
+}
+
+func (m *mockService) RemoveAllowHost(_ context.Context, host string) (*SettingsResponse, error) {
+	m.lastRemovedHost = host
+	if m.settingsErr != nil {
+		return nil, m.settingsErr
+	}
+	return m.settings, nil
+}
+
+func newTestServer(t *testing.T, svc Service, optsMut func(*Options)) (*Server, *http.Cookie) {
+	t.Helper()
+
+	editors := true
+	opts := Options{
+		Service:          svc,
+		LocalURL:         "http://127.0.0.1:7777",
+		EditorsAvailable: &editors,
+		SSEKeepalive:     25 * time.Millisecond,
+		StaticFS: fstest.MapFS{
+			"index.html":         {Data: []byte("<!doctype html><html><body>SPA</body></html>")},
+			"assets/app-1234.js": {Data: []byte("console.log('ok');")},
+			"favicon.svg":        {Data: []byte("<svg></svg>")},
+		},
+	}
+	if optsMut != nil {
+		optsMut(&opts)
+	}
+	srv, err := NewServer(opts)
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	cookie, _, err := srv.Auth().IssueSessionCookie("local", false)
+	if err != nil {
+		t.Fatalf("IssueSessionCookie: %v", err)
+	}
+	return srv, cookie
+}
+
+func doReq(srv *Server, method, target, body string, cookie *http.Cookie, headers map[string]string) *httptest.ResponseRecorder {
+	var bodyReader io.Reader
+	if body != "" {
+		bodyReader = strings.NewReader(body)
+	}
+	req := httptest.NewRequest(method, target, bodyReader)
+	req.Host = "127.0.0.1:7777"
+	if cookie != nil {
+		req.AddCookie(cookie)
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	return rec
+}
+
+func TestSecurityHeadersCSRFOriginAuthAndReadOnly(t *testing.T) {
+	t.Parallel()
+
+	svc := &mockService{}
+	srv, cookie := newTestServer(t, svc, nil)
+
+	// 1. Unauthenticated GET /api/auth/me succeeds and sets strict security headers.
+	rec := doReq(srv, http.MethodGet, "/api/auth/me", "", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/auth/me status = %d, want 200", rec.Code)
+	}
+	if got := rec.Header().Get("X-Frame-Options"); got != "DENY" {
+		t.Fatalf("X-Frame-Options = %q, want DENY", got)
+	}
+	if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Fatalf("X-Content-Type-Options = %q, want nosniff", got)
+	}
+	if got := rec.Header().Get("Referrer-Policy"); got != "no-referrer" {
+		t.Fatalf("Referrer-Policy = %q, want no-referrer", got)
+	}
+	if !strings.Contains(rec.Header().Get("Content-Security-Policy"), "default-src 'self'") {
+		t.Fatalf("unexpected CSP: %q", rec.Header().Get("Content-Security-Policy"))
+	}
+	var me AuthMeResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &me); err != nil {
+		t.Fatalf("decode me: %v", err)
+	}
+	if me.Authenticated || !me.HostCapabilities.Editors {
+		t.Fatalf("unexpected /api/auth/me response: %+v", me)
+	}
+
+	// 2. Unauthenticated protected route returns 401.
+	rec = doReq(srv, http.MethodGet, "/api/workspaces", "", nil, nil)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated GET /api/workspaces = %d, want 401", rec.Code)
+	}
+
+	// 3. Missing CSRF header on POST returns 403.
+	rec = doReq(srv, http.MethodPost, "/api/workspaces/demo/stop", "", cookie, nil)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("POST without CSRF header = %d, want 403", rec.Code)
+	}
+
+	// 4. Mismatched Origin header returns 403 even with CSRF header.
+	rec = doReq(srv, http.MethodPost, "/api/workspaces/demo/stop", "", cookie, map[string]string{
+		"X-Dotdev-CSRF": "1",
+		"Origin":        "https://evil.example.com",
+	})
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("POST with evil Origin = %d, want 403", rec.Code)
+	}
+
+	// 5. Matching Origin + CSRF header succeeds.
+	rec = doReq(srv, http.MethodPost, "/api/workspaces/demo/stop", "", cookie, map[string]string{
+		"X-Dotdev-CSRF": "1",
+		"Origin":        "http://127.0.0.1:7777",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST with valid CSRF + Origin = %d, want 200 (body: %s)", rec.Code, rec.Body.String())
+	}
+
+	// 6. Read-only mode blocks mutations except /api/auth/pair and /api/auth/logout.
+	roSrv, roCookie := newTestServer(t, svc, func(o *Options) {
+		o.ReadOnly = true
+	})
+
+	rec = doReq(roSrv, http.MethodPost, "/api/workspaces/demo/stop", "", roCookie, map[string]string{
+		"X-Dotdev-CSRF": "1",
+	})
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("read-only mutation = %d, want 403", rec.Code)
+	}
+
+	// /api/auth/pair-code and /api/auth/revoke-all are blocked in read-only mode.
+	rec = doReq(roSrv, http.MethodPost, "/api/auth/revoke-all", "", roCookie, map[string]string{
+		"X-Dotdev-CSRF": "1",
+	})
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("read-only revoke-all = %d, want 403", rec.Code)
+	}
+
+	// /api/auth/pair is allowed in read-only mode.
+	pair, err := roSrv.Auth().GeneratePairing("http://127.0.0.1:7777")
+	if err != nil {
+		t.Fatalf("GeneratePairing: %v", err)
+	}
+	rec = doReq(roSrv, http.MethodPost, "/api/auth/pair", `{"code":"`+pair.ShortCode+`"}`, nil, map[string]string{
+		"X-Dotdev-CSRF": "1",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("read-only pair = %d, want 200 (body: %s)", rec.Code, rec.Body.String())
+	}
+
+	// /api/auth/logout is allowed in read-only mode.
+	rec = doReq(roSrv, http.MethodPost, "/api/auth/logout", "", roCookie, map[string]string{
+		"X-Dotdev-CSRF": "1",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("read-only logout = %d, want 200", rec.Code)
+	}
+}
+
+func TestAuthEndpointsFlow(t *testing.T) {
+	t.Parallel()
+
+	svc := &mockService{}
+	srv, _ := newTestServer(t, svc, func(o *Options) {
+		o.RemoteURL = "https://mac.tailnet.ts.net:8445"
+		o.SecureCookies = true
+	})
+
+	pair, err := srv.Auth().GeneratePairing("https://mac.tailnet.ts.net:8445")
+	if err != nil {
+		t.Fatalf("GeneratePairing: %v", err)
+	}
+
+	// Pair over remote Tailscale header.
+	rec := doReq(srv, http.MethodPost, "/api/auth/pair", `{"code":"`+pair.Token+`"}`, nil, map[string]string{
+		"X-Dotdev-CSRF":        "1",
+		"Tailscale-User-Login": "alice@example.com",
+		"X-Forwarded-Proto":    "https",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/auth/pair = %d, want 200 (body: %s)", rec.Code, rec.Body.String())
+	}
+	cookies := rec.Result().Cookies()
+	if len(cookies) != 1 || cookies[0].Name != SessionCookieName || !cookies[0].Secure {
+		t.Fatalf("expected secure dotdev_session cookie, got %+v", cookies)
+	}
+	sessionCookie := cookies[0]
+
+	// GET /api/auth/me reflects authenticated remote session + tailscaleUser.
+	rec = doReq(srv, http.MethodGet, "/api/auth/me", "", sessionCookie, map[string]string{
+		"Tailscale-User-Login": "alice@example.com",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/auth/me = %d", rec.Code)
+	}
+	var me AuthMeResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &me); err != nil {
+		t.Fatalf("unmarshal me: %v", err)
+	}
+	if !me.Authenticated || me.Via != "remote" || me.TailscaleUser != "alice@example.com" || me.RemoteURL != "https://mac.tailnet.ts.net:8445" {
+		t.Fatalf("unexpected me: %+v", me)
+	}
+
+	// POST /api/auth/pair-code generates new code + SVG using RemoteURL.
+	rec = doReq(srv, http.MethodPost, "/api/auth/pair-code", "", sessionCookie, map[string]string{
+		"X-Dotdev-CSRF": "1",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/auth/pair-code = %d (body: %s)", rec.Code, rec.Body.String())
+	}
+	var pairCode PairCodeResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &pairCode); err != nil {
+		t.Fatalf("unmarshal pair-code: %v", err)
+	}
+	if !strings.HasPrefix(pairCode.URL, "https://mac.tailnet.ts.net:8445/login#code=") || !strings.HasPrefix(pairCode.SVG, "<svg ") {
+		t.Fatalf("unexpected pair-code response: %+v", pairCode)
+	}
+
+	// POST /api/auth/revoke-all invalidates session cookie.
+	rec = doReq(srv, http.MethodPost, "/api/auth/revoke-all", "", sessionCookie, map[string]string{
+		"X-Dotdev-CSRF": "1",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/auth/revoke-all = %d", rec.Code)
+	}
+
+	// Previous cookie is now rejected.
+	rec = doReq(srv, http.MethodGet, "/api/workspaces", "", sessionCookie, nil)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("after revoke-all GET /api/workspaces = %d, want 401", rec.Code)
+	}
+}
+
+func TestSystemWorkspacesPortsProfileSettingsAndLogsEndpoints(t *testing.T) {
+	t.Parallel()
+
+	svc := &mockService{
+		doctorChecks: []DoctorCheckItem{{Name: "Docker Desktop", OK: true, Detail: "running"}},
+		doctorOK:     true,
+		workspaces: []WorkspaceSummary{
+			{
+				Name:           "demo",
+				Status:         "running",
+				Sandbox:        "dotdev-demo",
+				Image:          "dotdev/openshell-agent:latest",
+				Path:           "/tmp/demo",
+				ProjectsVolume: "dotdev-demo-projects",
+				ConfigVolume:   "dotdev-demo-config",
+				Ports:          []PortItem{{HostPort: 5173, SandboxPort: 5173, Source: "config", URL: "http://127.0.0.1:5173"}},
+				Remotes:        []RemoteItem{},
+			},
+		},
+		detail: &WorkspaceDetail{
+			WorkspaceSummary: WorkspaceSummary{
+				Name:   "demo",
+				Status: "running",
+			},
+			Packages:            []string{"ripgrep"},
+			ExtraBinaries:       []string{"/home/agent/.bun/bin/bun"},
+			DeclaredPorts:       []string{"5173"},
+			AllowRegistries:     true,
+			WorkspaceAllowHosts: []string{"api.example.com"},
+			EffectiveAllowHosts: []string{"api.example.com", "github.com"},
+			EffectiveBinaries:   []string{"/usr/bin/git", "/home/agent/.bun/bin/bun"},
+			Creds:               []CredItem{{Name: "GH_TOKEN", Scope: "global", AllowHosts: []string{"api.github.com"}}},
+			Signing:             &SigningInfo{Username: "Alice", Email: "alice@example.com", Alias: "signing_ed25519", PubKey: "ssh-ed25519 AAAA", Configured: true},
+		},
+		ports: []PortItem{
+			{HostPort: 4200, SandboxPort: 4200, Source: "ad-hoc", URL: "http://127.0.0.1:4200"},
+		},
+		profile: &ProfileResponse{
+			Username:      "Alice",
+			Email:         "alice@example.com",
+			Alias:         "signing_ed25519",
+			PubKey:        "ssh-ed25519 AAAA",
+			HasSigningKey: true,
+		},
+		settings: &SettingsResponse{
+			Image:           "dotdev/openshell-agent:latest",
+			AllowRegistries: false,
+			AllowHosts: []AllowHostItem{
+				{Host: "github.com", IsDefault: true},
+			},
+		},
+	}
+	srv, cookie := newTestServer(t, svc, nil)
+	csrf := map[string]string{"X-Dotdev-CSRF": "1"}
+
+	// System endpoints.
+	rec := doReq(srv, http.MethodGet, "/api/system/info", "", cookie, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/system/info = %d", rec.Code)
+	}
+	var sysInfo SystemInfoResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &sysInfo); err != nil || !sysInfo.DoctorOK || len(sysInfo.DoctorChecks) != 1 {
+		t.Fatalf("unexpected system info: %+v err=%v", sysInfo, err)
+	}
+
+	rec = doReq(srv, http.MethodGet, "/api/system/doctor", "", cookie, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/system/doctor = %d", rec.Code)
+	}
+
+	// Workspaces list + detail.
+	rec = doReq(srv, http.MethodGet, "/api/workspaces", "", cookie, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/workspaces = %d", rec.Code)
+	}
+	rec = doReq(srv, http.MethodGet, "/api/workspaces/demo", "", cookie, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/workspaces/demo = %d", rec.Code)
+	}
+	if strings.Contains(rec.Body.String(), "PRIVATE KEY") {
+		t.Fatal("workspace detail leaked private key")
+	}
+
+	// Invalid workspace name returns 400.
+	rec = doReq(srv, http.MethodGet, "/api/workspaces/-bad", "", cookie, nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("GET /api/workspaces/-bad = %d, want 400", rec.Code)
+	}
+
+	// Start JSON + Start SSE.
+	rec = doReq(srv, http.MethodPost, "/api/workspaces/demo/start", "", cookie, csrf)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "started demo") {
+		t.Fatalf("JSON start = %d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = doReq(srv, http.MethodPost, "/api/workspaces/demo/start", "", cookie, map[string]string{
+		"X-Dotdev-CSRF": "1",
+		"Accept":        "text/event-stream",
+	})
+	if rec.Code != http.StatusOK || !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/event-stream") {
+		t.Fatalf("SSE start = %d ct=%s", rec.Code, rec.Header().Get("Content-Type"))
+	}
+	if !strings.Contains(rec.Body.String(), "event: log") || !strings.Contains(rec.Body.String(), "event: done") {
+		t.Fatalf("unexpected SSE start body:\n%s", rec.Body.String())
+	}
+
+	// Rebuild SSE with error event.
+	svc.rebuildFn = func(_ context.Context, name string, out io.Writer) error {
+		_, _ = fmt.Fprintf(out, "building %s\n", name)
+		return errors.New("boom")
+	}
+	rec = doReq(srv, http.MethodPost, "/api/workspaces/demo/rebuild", "", cookie, map[string]string{
+		"X-Dotdev-CSRF": "1",
+		"Accept":        "text/event-stream",
+	})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "event: error") {
+		t.Fatalf("SSE rebuild error = %d body:\n%s", rec.Code, rec.Body.String())
+	}
+
+	// Stop, Restart, Stop-All.
+	for _, path := range []string{"/api/workspaces/demo/stop", "/api/workspaces/demo/restart", "/api/workspaces/stop-all"} {
+		rec = doReq(srv, http.MethodPost, path, "", cookie, csrf)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST %s = %d body=%s", path, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Editor valid vs invalid target.
+	rec = doReq(srv, http.MethodPost, "/api/workspaces/demo/editor/vscode", "", cookie, csrf)
+	if rec.Code != http.StatusOK || svc.lastEditorTarget != "vscode" {
+		t.Fatalf("editor vscode = %d target=%q", rec.Code, svc.lastEditorTarget)
+	}
+	rec = doReq(srv, http.MethodPost, "/api/workspaces/demo/editor/vim", "", cookie, csrf)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("editor vim = %d, want 400", rec.Code)
+	}
+
+	// Ports endpoints.
+	rec = doReq(srv, http.MethodGet, "/api/workspaces/demo/ports", "", cookie, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET ports = %d", rec.Code)
+	}
+	rec = doReq(srv, http.MethodPost, "/api/workspaces/demo/ports", `{"ports":["4200"]}`, cookie, csrf)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST ports = %d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = doReq(srv, http.MethodDelete, "/api/workspaces/demo/ports/4200", "", cookie, csrf)
+	if rec.Code != http.StatusOK || svc.lastStoppedPort != 4200 {
+		t.Fatalf("DELETE port 4200 = %d stopped=%d", rec.Code, svc.lastStoppedPort)
+	}
+	rec = doReq(srv, http.MethodDelete, "/api/workspaces/demo/ports/all", "", cookie, csrf)
+	if rec.Code != http.StatusOK || !svc.stoppedAllPorts {
+		t.Fatalf("DELETE port all = %d stoppedAll=%v", rec.Code, svc.stoppedAllPorts)
+	}
+	rec = doReq(srv, http.MethodDelete, "/api/workspaces/demo/ports/99999", "", cookie, csrf)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("DELETE invalid port = %d, want 400", rec.Code)
+	}
+
+	// Logs SSE stream + keepalive ping + query validation.
+	svc.logsFn = func(_ context.Context, _ LogsStreamOptions, stdout, stderr io.Writer) error {
+		_, _ = io.WriteString(stdout, "hello stdout\n")
+		time.Sleep(40 * time.Millisecond) // allow at least one keepalive ping
+		_, _ = io.WriteString(stderr, "hello stderr")
+		return nil
+	}
+	rec = doReq(srv, http.MethodGet, "/api/logs/stream?workspace=demo&source=sandbox&level=info&lines=50&since=5m", "", cookie, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/logs/stream = %d body=%s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, "hello stdout") || !strings.Contains(body, "hello stderr") || !strings.Contains(body, ": ping") || !strings.Contains(body, "event: done") {
+		t.Fatalf("unexpected logs SSE body:\n%s", body)
+	}
+	if svc.lastLogsOpts.Workspace != "demo" || svc.lastLogsOpts.Lines != 50 || svc.lastLogsOpts.Source != "sandbox" {
+		t.Fatalf("unexpected logs opts: %+v", svc.lastLogsOpts)
+	}
+
+	rec = doReq(srv, http.MethodGet, "/api/logs/stream?workspace=demo&lines=notanumber", "", cookie, nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid lines param = %d, want 400", rec.Code)
+	}
+	rec = doReq(srv, http.MethodGet, "/api/logs/stream?workspace=demo&since=--evil", "", cookie, nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid since param = %d, want 400", rec.Code)
+	}
+
+	// Profile endpoints.
+	rec = doReq(srv, http.MethodGet, "/api/profile", "", cookie, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/profile = %d", rec.Code)
+	}
+	var prof ProfileResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &prof); err != nil || prof.Session.Via != "local" || prof.Session.ExpiresAt == nil {
+		t.Fatalf("unexpected profile: %+v err=%v", prof, err)
+	}
+	rec = doReq(srv, http.MethodPut, "/api/profile/git", `{"username":"Bob","email":"bob@example.com"}`, cookie, csrf)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"username":"Bob"`) {
+		t.Fatalf("PUT /api/profile/git = %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Settings endpoints.
+	rec = doReq(srv, http.MethodGet, "/api/settings", "", cookie, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/settings = %d", rec.Code)
+	}
+	rec = doReq(srv, http.MethodPut, "/api/settings", `{"allowRegistries":true}`, cookie, csrf)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"allowRegistries":true`) {
+		t.Fatalf("PUT /api/settings = %d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = doReq(srv, http.MethodPost, "/api/settings/allow-hosts", `{"host":"api.nuget.org"}`, cookie, csrf)
+	if rec.Code != http.StatusOK || svc.lastAddedHost != "api.nuget.org" {
+		t.Fatalf("POST allow-hosts = %d host=%q", rec.Code, svc.lastAddedHost)
+	}
+	rec = doReq(srv, http.MethodDelete, "/api/settings/allow-hosts/api.nuget.org", "", cookie, csrf)
+	if rec.Code != http.StatusOK || svc.lastRemovedHost != "api.nuget.org" {
+		t.Fatalf("DELETE allow-hosts = %d host=%q", rec.Code, svc.lastRemovedHost)
+	}
+
+	// Built-in default host rejection maps ErrInvalidInput -> 400.
+	svc.settingsErr = fmt.Errorf("%w: built-in default host cannot be removed", ErrInvalidInput)
+	rec = doReq(srv, http.MethodDelete, "/api/settings/allow-hosts/github.com", "", cookie, csrf)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("DELETE built-in host = %d, want 400", rec.Code)
+	}
+}
+
+func TestSPAFallbackAndAPI404(t *testing.T) {
+	t.Parallel()
+
+	svc := &mockService{}
+	srv, cookie := newTestServer(t, svc, nil)
+
+	// Static hashed asset serves directly with immutable cache header.
+	rec := doReq(srv, http.MethodGet, "/assets/app-1234.js", "", nil, nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "console.log") {
+		t.Fatalf("static asset = %d body=%q", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Header().Get("Cache-Control"), "immutable") {
+		t.Fatalf("expected immutable cache-control on asset, got %q", rec.Header().Get("Cache-Control"))
+	}
+
+	// Client-side SPA route falls back to index.html.
+	rec = doReq(srv, http.MethodGet, "/workspaces/demo", "", nil, nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "SPA") {
+		t.Fatalf("SPA fallback = %d body=%q", rec.Code, rec.Body.String())
+	}
+
+	// Unknown /api/* route returns JSON 404 (never index.html).
+	rec = doReq(srv, http.MethodGet, "/api/does-not-exist", "", cookie, nil)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown /api route = %d, want 404", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "application/json") {
+		t.Fatalf("expected application/json for unknown /api route, got %q", ct)
+	}
+	if bytes.Contains(rec.Body.Bytes(), []byte("<html")) {
+		t.Fatal("unknown /api route must never return HTML")
+	}
+
+	// Embedded placeholder dist/index.html compiles and serves via defaultDistFS().
+	defaultSrv, err := NewServer(Options{Service: svc})
+	if err != nil {
+		t.Fatalf("NewServer with embedded dist: %v", err)
+	}
+	rec = doReq(defaultSrv, http.MethodGet, "/", "", nil, nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "dotdev Mission Control") {
+		t.Fatalf("embedded index.html = %d body=%q", rec.Code, rec.Body.String())
+	}
+
+	// HEAD / succeeds with empty body; POST /login returns 405.
+	rec = doReq(srv, http.MethodHead, "/", "", nil, nil)
+	if rec.Code != http.StatusOK || rec.Body.Len() != 0 {
+		t.Fatalf("HEAD / = %d len=%d", rec.Code, rec.Body.Len())
+	}
+	rec = doReq(srv, http.MethodPost, "/login", "", nil, nil)
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("POST /login = %d, want 405", rec.Code)
+	}
+}
+
+func TestHandlerErrorPathsAndRateLimitHTTP(t *testing.T) {
+	t.Parallel()
+
+	svc := &mockService{}
+	srv, cookie := newTestServer(t, svc, nil)
+	csrf := map[string]string{"X-Dotdev-CSRF": "1"}
+
+	// Invalid JSON on POST /api/auth/pair -> 400.
+	rec := doReq(srv, http.MethodPost, "/api/auth/pair", `{bad json`, nil, csrf)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("bad JSON pair = %d, want 400", rec.Code)
+	}
+
+	// 5 bad codes -> 401, 6th -> 429 Too Many Requests.
+	for i := 0; i < RateLimitMaxAttempts; i++ {
+		rec = doReq(srv, http.MethodPost, "/api/auth/pair", `{"code":"NOPE-0000"}`, nil, csrf)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("bad code attempt %d = %d, want 401", i+1, rec.Code)
+		}
+	}
+	rec = doReq(srv, http.MethodPost, "/api/auth/pair", `{"code":"NOPE-0000"}`, nil, csrf)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("rate-limited pair = %d, want 429", rec.Code)
+	}
+
+	// ErrNotFound -> 404, ErrConflict -> 409, generic error -> 500.
+	svc.getErr = fmt.Errorf("%w: missing", ErrNotFound)
+	rec = doReq(srv, http.MethodGet, "/api/workspaces/demo", "", cookie, nil)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("ErrNotFound = %d, want 404", rec.Code)
+	}
+
+	svc.exposeErr = fmt.Errorf("%w: sandbox not started", ErrConflict)
+	rec = doReq(srv, http.MethodPost, "/api/workspaces/demo/ports", `{"ports":["4200"]}`, cookie, csrf)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("ErrConflict = %d, want 409", rec.Code)
+	}
+
+	svc.doctorErr = errors.New("doctor crashed")
+	rec = doReq(srv, http.MethodGet, "/api/system/doctor", "", cookie, nil)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("generic error = %d, want 500", rec.Code)
+	}
+	rec = doReq(srv, http.MethodGet, "/api/system/info", "", cookie, nil)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("system info error = %d, want 500", rec.Code)
+	}
+
+	// Malformed JSON payloads return 400.
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodPost, "/api/workspaces/demo/ports"},
+		{http.MethodPut, "/api/profile/git"},
+		{http.MethodPut, "/api/settings"},
+		{http.MethodPost, "/api/settings/allow-hosts"},
+	} {
+		rec = doReq(srv, tc.method, tc.path, `{"a":1}{"extra":2}`, cookie, csrf)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s %s trailing JSON = %d, want 400", tc.method, tc.path, rec.Code)
+		}
+	}
+
+	// Logs stream error emits SSE error event.
+	svc.logsFn = func(_ context.Context, _ LogsStreamOptions, _, _ io.Writer) error {
+		return errors.New("openshell logs failed")
+	}
+	rec = doReq(srv, http.MethodGet, "/api/logs/stream?workspace=demo", "", cookie, nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "event: error") {
+		t.Fatalf("logs error SSE = %d body:\n%s", rec.Code, rec.Body.String())
+	}
+
+	// Pair-code without RemoteURL uses LocalURL.
+	rec = doReq(srv, http.MethodPost, "/api/auth/pair-code", "", cookie, csrf)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "http://127.0.0.1:7777/login#code=") {
+		t.Fatalf("pair-code local = %d body=%s", rec.Code, rec.Body.String())
+	}
+}

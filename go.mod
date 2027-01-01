@@ -6,6 +6,7 @@ require (
 	github.com/spf13/cobra v1.9.1
 	golang.org/x/term v0.31.0
 	gopkg.in/yaml.v3 v3.0.1
+	rsc.io/qr v0.2.0
 )
 
 require (

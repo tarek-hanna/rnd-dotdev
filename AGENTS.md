@@ -10,13 +10,15 @@ docker/
   AGENT_CONTEXT.md             Canonical runtime context symlinked into agent CLIs in the sandbox
   openshell-agent.Dockerfile   Slim ubuntu:26.04 base image (uid/gid 1000, OSS tools only)
 internal/
-  cli/                         Unified Cobra commands (root, workspace, creds, gh, config, openshell_remote, update, version)
+  cli/                         Unified Cobra commands (root, workspace, web, creds, gh, config, openshell_remote, update, version)
   config/                      .dotdev.yml v2 loader and starter template
   dockerfile/                  In-memory layered Dockerfile generator + package validation
   lockfile/                    .dotdev.lock read/write/remove + idempotent .gitignore updater
   openshell/                   Global/workspace config & policy generator, provider creds, CLI wrapper, doctor, remote
   state/                       ~/.config/dotdev/state.json atomic JSON registry
   version/                     ldflags build metadata
+  web/                         Mission Control HTTP API, stateless HMAC auth, QR pairing, embedded SPA (`dist/`)
+web/                           React 19 + Vite + TypeScript + Tailwind v4 + Biome + Vitest frontend (managed with Bun)
 .github/
   pull_request_template.md     PR checklist template
   rulesets.json                Branch protection rules for main
@@ -35,18 +37,31 @@ Justfile                       Standard dev recipes
 Never commit the compiled `./dotdev` binary (gitignored).
 
 ```bash
-just setup                  # go mod download && go mod tidy
-just fmt                    # gofmt -w .
-just lint                   # go vet ./... (+ golangci-lint if installed)
+just setup                  # install Go and web/ dependencies (setup-go + setup-js)
+just setup-go               # go mod download && go mod tidy
+just setup-js               # install frontend dependencies in web/ via Bun
+just fmt                    # format Go and frontend source files (fmt-go + fmt-js)
+just fmt-go                 # gofmt -w .
+just fmt-js                 # cd web && bun run fmt
+just lint                   # run Go and frontend static checks (lint-go + lint-js)
+just lint-go                # go vet ./... (+ golangci-lint if installed)
+just lint-js                # cd web && bun run lint && bun run typecheck
 just docs-lint              # markdownlint-cli2 (if installed)
-just test                   # go test ./...
-just cover                  # go test -race -coverprofile=coverage.out ./... && summary
-just cover-html             # generate coverage.html from coverage.out
-just cover-check            # enforce thresholds via go-test-coverage (.testcoverage.yml)
+just test                   # run Go and frontend unit tests (test-go + test-js)
+just test-go                # go test ./...
+just test-js                # cd web && bun run test
+just cover                  # run Go and frontend coverage (cover-go + cover-js)
+just cover-go               # go test -race -coverprofile=coverage.out ./... && summary
+just cover-js               # cd web && bun run test:coverage
+just cover-html             # generate coverage.html from Go coverage.out
+just cover-check            # enforce Go thresholds via go-test-coverage (.testcoverage.yml)
 just semgrep                # Semgrep SAST scan
 just trivy                  # Trivy vuln, misconfig, and secret scan
 just security               # run semgrep + trivy
-just build                  # go build with version/commit ldflags -> ./dotdev
+just build                  # build web/ bundle and embed into ./dotdev (build-js + build-go)
+just build-js               # cd web && bun run build -> internal/web/dist
+just build-go               # go build with version/commit ldflags -> ./dotdev
+just dev-web                # start Vite HMR dev server on 0.0.0.0:5173
 just install                # build + install to ~/.local/bin/dotdev (override with INSTALL_DIR)
 just openshell-build-image  # docker build -f docker/openshell-agent.Dockerfile -t dotdev/openshell-agent:latest .
 just openshell-clean        # stop/uninstall OpenShell leftovers
@@ -64,7 +79,7 @@ just openshell-clean        # stop/uninstall OpenShell leftovers
 
 ## 4. Hard-Won Gotchas
 
-1. **Minimal `go.mod`:** only `cobra`, `golang.org/x/term`, and `gopkg.in/yaml.v3`. Docker operations use the `docker` CLI (no Docker SDK).
+1. **Minimal `go.mod`:** only `cobra`, `golang.org/x/term`, `gopkg.in/yaml.v3`, and `rsc.io/qr` (pure-Go QR code generation for `dotdev web`). Docker operations use the `docker` CLI (no Docker SDK).
 2. **Apple Silicon + Rosetta 2:** detect real hardware with `sysctl -n hw.optional.arm64`; run Homebrew/OpenShell installers via `arch -arm64` when targeting `/opt/homebrew`.
 3. **OpenShell Homebrew `0.1.13`:** omits `openshell-driver-docker`. `internal/openshell/client.go` downloads prebuilt `v0.1.12` into `~/.local/libexec/openshell/openshell-driver-docker`.
 4. **OpenShell host networking:** Docker Desktop must have **Settings → Resources → Network → Enable host networking** enabled so `openshell-supervisor` reaches `https://127.0.0.1:17670`.
@@ -75,7 +90,7 @@ just openshell-clean        # stop/uninstall OpenShell leftovers
 9. **`config set allow_hosts` replaces custom hosts:** passing a value replaces custom hosts (no `+host` append syntax), while `LoadConfigFrom` always merges built-in `defaultAllowHosts` on load so upgrades never break built-in agent CLIs (`opencode`, `agy`, `copilot`) or GitHub access.
 10. **Persistent OpenShell volumes:** `/workspace/projects` (`dotdev-<name>-projects`) and `/workspace/config` (`dotdev-<name>-config`) are labeled with `openshell.ai/sandbox-attachable=true`, `openshell.ai/sandbox-attachable-workspace=default`, `com.dotdev.managed=true`, and `com.dotdev.workspace=<name>`. Both mountpoints must be pre-created owned by `agent:agent` (`1000:1000`) in `docker/openshell-agent.Dockerfile`.
 11. **Signature verification on PRs only:** `.github/workflows/sign.yml` runs on `pull_request` (and `workflow_dispatch`), not `push` to `main`. Required check contexts in `.github/rulesets.json` are `"check / lint, test, and build"` and `"Verify commit signatures"`.
-12. **Do not commit:** `.dotdev.lock`, `.env`, `./dotdev`, `coverage.out`, or `coverage.html`.
+12. **Do not commit:** `.dotdev.lock`, `.env`, `./dotdev`, `coverage.out`, `coverage.html`, `web/node_modules`, `web/coverage`, or `internal/web/dist/assets`.
 
 ## 5. Checklist Before Finishing Any Change
 

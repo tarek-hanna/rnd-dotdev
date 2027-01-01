@@ -1,0 +1,227 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"os/signal"
+	"runtime"
+	"syscall"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"dotdev/internal/openshell"
+	"dotdev/internal/web"
+)
+
+const (
+	defaultWebPortStart = 7777
+	defaultWebPortEnd   = 7799
+)
+
+func newWebCmd() *cobra.Command {
+	var (
+		portFlag      int
+		remoteFlag    bool
+		httpsPortFlag int
+		readOnlyFlag  bool
+		noOpenFlag    bool
+	)
+
+	cmd := &cobra.Command{
+		Use:   "web",
+		Short: "Start the Mission Control web dashboard in the foreground",
+		Long: `Starts dotdev's embedded Mission Control web dashboard strictly on 127.0.0.1.
+Pass --remote to also expose the dashboard privately over your tailnet via
+'tailscale serve' (HTTPS only, never Funnel). Generates a one-time pairing QR
+code and short code on startup; press Ctrl+C to stop and clean up Tailscale Serve.`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if portFlag < 0 || portFlag > 65535 {
+				return &exitError{code: 2, err: fmt.Errorf("invalid --port %d (must be between 1 and 65535)", portFlag)}
+			}
+			if httpsPortFlag < 0 || httpsPortFlag > 65535 {
+				return &exitError{code: 2, err: fmt.Errorf("invalid --https-port %d (must be between 1 and 65535)", httpsPortFlag)}
+			}
+			if httpsPortFlag > 0 && !remoteFlag {
+				return &exitError{code: 2, err: fmt.Errorf("--https-port requires --remote")}
+			}
+
+			ln, boundPort, err := listenLoopbackWeb(portFlag)
+			if err != nil {
+				return err
+			}
+			defer ln.Close()
+
+			localURL := fmt.Sprintf("http://127.0.0.1:%d", boundPort)
+			remoteURL := ""
+			var (
+				tsBin     string
+				httpsPort int
+			)
+
+			ctx, stopSig := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+			defer stopSig()
+
+			if remoteFlag {
+				tsBin, err = openshell.LookPathTailscale()
+				if err != nil {
+					return err
+				}
+				dnsName, err := openshell.TailscaleDNSName(ctx, tsBin)
+				if err != nil {
+					return err
+				}
+				httpsPort = httpsPortFlag
+				if httpsPort == 0 {
+					globCfg, _ := openshell.LoadConfig()
+					httpsPort = pickWebHTTPSPort(globCfg)
+				}
+				if err := openshell.TailscaleServeStart(ctx, tsBin, httpsPort, boundPort); err != nil {
+					return err
+				}
+				defer func() {
+					teardownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+					defer cancel()
+					if err := openshell.TailscaleServeStop(teardownCtx, tsBin, httpsPort); err != nil {
+						fmt.Fprintf(cmd.ErrOrStderr(), "Warning: failed to stop tailscale serve on :%d: %v\n", httpsPort, err)
+					} else {
+						fmt.Fprintf(cmd.OutOrStdout(), "Stopped tailscale serve on :%d.\n", httpsPort)
+					}
+				}()
+				if httpsPort == 443 {
+					remoteURL = fmt.Sprintf("https://%s", dnsName)
+				} else {
+					remoteURL = fmt.Sprintf("https://%s:%d", dnsName, httpsPort)
+				}
+			}
+
+			srv, err := web.NewServer(web.Options{
+				Service:   web.NewDefaultService(),
+				ReadOnly:  readOnlyFlag,
+				LocalURL:  localURL,
+				RemoteURL: remoteURL,
+			})
+			if err != nil {
+				return fmt.Errorf("initialize web server: %w", err)
+			}
+
+			primaryURL := localURL
+			if remoteURL != "" {
+				primaryURL = remoteURL
+			}
+			pairing, err := srv.Auth().GeneratePairing(primaryURL)
+			if err != nil {
+				return fmt.Errorf("generate pairing code: %w", err)
+			}
+			termQR, err := web.RenderTerminalQR(pairing.URL)
+			if err != nil {
+				return fmt.Errorf("render pairing QR: %w", err)
+			}
+
+			printWebBanner(cmd.OutOrStdout(), localURL, remoteURL, readOnlyFlag, pairing, termQR)
+
+			if !noOpenFlag && runtime.GOOS == "darwin" {
+				openBrowserURL(localURL)
+			}
+
+			httpSrv := &http.Server{
+				Handler:           srv.Handler(),
+				ReadHeaderTimeout: 10 * time.Second,
+			}
+
+			errCh := make(chan error, 1)
+			go func() {
+				if serveErr := httpSrv.Serve(ln); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+					errCh <- serveErr
+					return
+				}
+				errCh <- nil
+			}()
+
+			select {
+			case <-ctx.Done():
+				fmt.Fprintln(cmd.OutOrStdout(), "\nShutting down dotdev web...")
+				shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				_ = httpSrv.Shutdown(shutdownCtx)
+				return <-errCh
+			case serveErr := <-errCh:
+				return serveErr
+			}
+		},
+	}
+
+	cmd.Flags().IntVar(&portFlag, "port", 0, "Loopback port to bind (default: 7777, or next free port up to 7799)")
+	cmd.Flags().BoolVar(&remoteFlag, "remote", false, "Expose dashboard privately over Tailscale HTTPS (tailscale serve)")
+	cmd.Flags().IntVar(&httpsPortFlag, "https-port", 0, "Tailscale HTTPS port to serve on (requires --remote)")
+	cmd.Flags().BoolVar(&readOnlyFlag, "read-only", false, "Disable all mutating dashboard controls (monitoring mode)")
+	cmd.Flags().BoolVar(&noOpenFlag, "no-open", false, "Do not automatically open the dashboard in your browser")
+	return cmd
+}
+
+func listenLoopbackWeb(explicitPort int) (net.Listener, int, error) {
+	if explicitPort > 0 {
+		addr := fmt.Sprintf("127.0.0.1:%d", explicitPort)
+		ln, err := net.Listen("tcp", addr)
+		if err != nil {
+			return nil, 0, fmt.Errorf("bind %s: %w", addr, err)
+		}
+		return ln, explicitPort, nil
+	}
+	for p := defaultWebPortStart; p <= defaultWebPortEnd; p++ {
+		addr := fmt.Sprintf("127.0.0.1:%d", p)
+		ln, err := net.Listen("tcp", addr)
+		if err == nil {
+			return ln, p, nil
+		}
+	}
+	return nil, 0, fmt.Errorf("no free loopback port found between %d and %d; specify --port", defaultWebPortStart, defaultWebPortEnd)
+}
+
+func pickWebHTTPSPort(globCfg *openshell.Config) int {
+	used := make(map[int]struct{})
+	if globCfg != nil {
+		for _, r := range globCfg.Remotes {
+			if r.HTTPSPort > 0 {
+				used[r.HTTPSPort] = struct{}{}
+			}
+		}
+	}
+	for p := 8443; p <= 8543; p++ {
+		if _, taken := used[p]; !taken {
+			return p
+		}
+	}
+	return 8443
+}
+
+func printWebBanner(out io.Writer, localURL, remoteURL string, readOnly bool, pairing web.PairingCode, termQR string) {
+	fmt.Fprintln(out, "dotdev Mission Control")
+	fmt.Fprintf(out, "  Local:        %s\n", localURL)
+	if remoteURL != "" {
+		fmt.Fprintf(out, "  Remote:       %s (Tailscale private HTTPS)\n", remoteURL)
+	}
+	if readOnly {
+		fmt.Fprintln(out, "  Mode:         read-only")
+	}
+	fmt.Fprintf(out, "  Pairing code: %s (expires at %s)\n", pairing.ShortCode, pairing.ExpiresAt.Local().Format(time.Kitchen))
+	fmt.Fprintln(out, "\nScan QR code to pair your browser (or enter the pairing code at /login):")
+	fmt.Fprint(out, termQR)
+	fmt.Fprintln(out, "Press Ctrl+C to stop.")
+}
+
+func openBrowserURL(target string) {
+	openBin, err := exec.LookPath("open")
+	if err != nil {
+		return
+	}
+	// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
+	_ = exec.Command(openBin, target).Start()
+}

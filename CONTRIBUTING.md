@@ -6,13 +6,14 @@ Thank you for contributing to `dotdev`. Read [AGENTS.md](./AGENTS.md) for archit
 
 - macOS (Apple Silicon `arm64` or Intel `amd64`)
 - Go `1.26+`
+- [Bun](https://bun.sh) (for building and testing the `web/` dashboard)
 - [`just`](https://github.com/casey/just)
 - Docker Desktop for Mac (for sandbox and image testing)
 - Optional: `golangci-lint`, `go-test-coverage`, `semgrep`, `trivy`, and `markdownlint-cli2`
 
 ## Local Setup
 
-Clone the repository and download Go dependencies:
+Clone the repository and install Go and frontend (`web/`) dependencies:
 
 ```bash
 git clone https://github.com/tarek-hanna/rnd-dotdev.git
@@ -31,14 +32,17 @@ just install
 Run these checks before committing:
 
 ```bash
-just fmt          # format Go files
-just lint         # run go vet (and golangci-lint if installed)
-just build        # compile ./dotdev with version metadata
-just test         # run Go unit tests
-just cover        # run tests with race detector and coverage summary
-just cover-check  # check coverage thresholds via go-test-coverage
+just fmt          # format Go and web/ files (fmt-go + fmt-js)
+just lint         # run Go vet/lint and web/ lint + typecheck (lint-go + lint-js)
+just build        # build web/ assets and compile ./dotdev (build-js + build-go)
+just test         # run Go and web/ unit tests (test-go + test-js)
+just cover        # run Go and web/ coverage reports (cover-go + cover-js)
+just cover-check  # check Go coverage thresholds via go-test-coverage
+just dev-web      # start Vite HMR dev server on 0.0.0.0:5173
 just security     # run Semgrep SAST and Trivy scans (when installed)
 ```
+
+Language-specific targets (`setup-go`, `setup-js`, `fmt-go`, `fmt-js`, `lint-go`, `lint-js`, `test-go`, `test-js`, `cover-go`, `cover-js`, `build-go`, `build-js`) can also be run individually.
 
 If you edit Markdown files, run `just docs-lint` when `markdownlint-cli2` is installed.
 
