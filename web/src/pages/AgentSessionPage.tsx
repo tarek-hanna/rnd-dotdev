@@ -43,6 +43,7 @@ import type {
   AgentPermissionDecision,
   AgentSessionDetail,
   AgentSessionDiffResponse,
+  AgentSessionMetrics,
   AgentSessionStatus,
   ConfigOption,
   NormalizedAgentEvent,
@@ -291,12 +292,161 @@ function buildTimeline(events: NormalizedAgentEvent[]): TimelineItem[] {
   return items;
 }
 
-function applyStreamEvent(
+interface TurnMetricsSnapshot {
+  turnId: string;
+  inputTokens: number;
+  outputTokens: number;
+  cachedReadTokens: number;
+  reasoningTokens: number;
+  contextUsed: number;
+  contextLimit: number;
+  costUsd: number;
+  costReported: boolean;
+  durationMs: number;
+  toolCalls: number;
+  toolErrors: number;
+}
+
+function parseTurnMetricsSnapshot(evt: NormalizedAgentEvent): TurnMetricsSnapshot {
+  const data = evt.data ?? {};
+  const turnId = (evt.turnId || asString(data.turnId)).trim() || `turn-${evt.seq}`;
+  return {
+    turnId,
+    inputTokens: asNumber(data.inputTokens),
+    outputTokens: asNumber(data.outputTokens),
+    cachedReadTokens: asNumber(data.cachedReadTokens),
+    reasoningTokens: asNumber(data.reasoningTokens),
+    contextUsed: asNumber(data.contextUsed),
+    contextLimit: asNumber(data.contextLimit),
+    costUsd: asNumber(data.costUsd),
+    costReported: asBoolean(data.costReported),
+    durationMs: asNumber(data.durationMs),
+    toolCalls: asNumber(data.toolCalls),
+    toolErrors: asNumber(data.toolErrors),
+  };
+}
+
+function aggregateTurnMetricEvents(events: NormalizedAgentEvent[]): AgentSessionMetrics {
+  const turnsById = new Map<string, TurnMetricsSnapshot>();
+  let contextUsed = 0;
+  let contextLimit = 0;
+
+  for (const evt of events) {
+    if (evt.type !== "metrics.turn") {
+      continue;
+    }
+    const snap = parseTurnMetricsSnapshot(evt);
+    turnsById.set(snap.turnId, snap);
+    if (snap.contextUsed > 0) {
+      contextUsed = snap.contextUsed;
+    }
+    if (snap.contextLimit > 0) {
+      contextLimit = snap.contextLimit;
+    }
+  }
+
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let cachedReadTokens = 0;
+  let reasoningTokens = 0;
+  let costUsd = 0;
+  let costReported = false;
+  let durationMs = 0;
+  let toolCalls = 0;
+  let toolErrors = 0;
+
+  for (const turn of turnsById.values()) {
+    inputTokens += turn.inputTokens;
+    outputTokens += turn.outputTokens;
+    cachedReadTokens += turn.cachedReadTokens;
+    reasoningTokens += turn.reasoningTokens;
+    if (turn.costReported) {
+      costUsd += turn.costUsd;
+      costReported = true;
+    }
+    durationMs += turn.durationMs;
+    toolCalls += turn.toolCalls;
+    toolErrors += turn.toolErrors;
+  }
+
+  return {
+    turns: turnsById.size,
+    inputTokens,
+    outputTokens,
+    cachedReadTokens,
+    reasoningTokens,
+    contextUsed,
+    contextLimit,
+    costUsd,
+    costReported,
+    durationMs,
+    toolCalls,
+    toolErrors,
+  };
+}
+
+function roundUsd(value: number): number {
+  return value > 1e-12 ? Math.round(value * 1e10) / 1e10 : 0;
+}
+
+export function computeMetricsBaseline(
+  metrics: AgentSessionMetrics,
+  events: NormalizedAgentEvent[],
+): AgentSessionMetrics {
+  const fromEvents = aggregateTurnMetricEvents(events);
+  const turns = Math.max(0, metrics.turns - fromEvents.turns);
+  const costUsd = roundUsd(metrics.costUsd - fromEvents.costUsd);
+  const costReported =
+    metrics.costReported && (!fromEvents.costReported || costUsd > 0 || turns > 0);
+
+  return {
+    turns,
+    inputTokens: Math.max(0, metrics.inputTokens - fromEvents.inputTokens),
+    outputTokens: Math.max(0, metrics.outputTokens - fromEvents.outputTokens),
+    cachedReadTokens: Math.max(0, metrics.cachedReadTokens - fromEvents.cachedReadTokens),
+    reasoningTokens: Math.max(0, metrics.reasoningTokens - fromEvents.reasoningTokens),
+    contextUsed: metrics.contextUsed,
+    contextLimit: metrics.contextLimit,
+    costUsd,
+    costReported,
+    durationMs: Math.max(0, metrics.durationMs - fromEvents.durationMs),
+    toolCalls: Math.max(0, metrics.toolCalls - fromEvents.toolCalls),
+    toolErrors: Math.max(0, metrics.toolErrors - fromEvents.toolErrors),
+    toolCounts: metrics.toolCounts ? { ...metrics.toolCounts } : undefined,
+  };
+}
+
+export function recomputeMetricsFromTurnEvents(
+  baseline: AgentSessionMetrics,
+  events: NormalizedAgentEvent[],
+): AgentSessionMetrics {
+  const fromEvents = aggregateTurnMetricEvents(events);
+  return {
+    ...baseline,
+    turns: baseline.turns + fromEvents.turns,
+    inputTokens: baseline.inputTokens + fromEvents.inputTokens,
+    outputTokens: baseline.outputTokens + fromEvents.outputTokens,
+    cachedReadTokens: baseline.cachedReadTokens + fromEvents.cachedReadTokens,
+    reasoningTokens: baseline.reasoningTokens + fromEvents.reasoningTokens,
+    contextUsed: fromEvents.contextUsed > 0 ? fromEvents.contextUsed : baseline.contextUsed,
+    contextLimit: fromEvents.contextLimit > 0 ? fromEvents.contextLimit : baseline.contextLimit,
+    costUsd: roundUsd(baseline.costUsd + fromEvents.costUsd),
+    costReported: baseline.costReported || fromEvents.costReported,
+    durationMs: baseline.durationMs + fromEvents.durationMs,
+    toolCalls: baseline.toolCalls + fromEvents.toolCalls,
+    toolErrors: baseline.toolErrors + fromEvents.toolErrors,
+  };
+}
+
+export function applyStreamEvent(
   current: AgentSessionDetail,
   evt: NormalizedAgentEvent,
+  metricsBaseline?: AgentSessionMetrics,
 ): AgentSessionDetail {
-  const exists = current.events.some((item) => item.seq === evt.seq);
-  const events = exists ? current.events : [...current.events, evt];
+  if (current.events.some((item) => item.seq === evt.seq)) {
+    return current;
+  }
+  const events = [...current.events, evt];
   const data = evt.data ?? {};
 
   const next: AgentSessionDetail = {
@@ -362,33 +512,10 @@ function applyStreamEvent(
       next.pendingElicitations = current.pendingElicitations.filter((e) => e.requestId !== reqId);
     }
   } else if (evt.type === "metrics.turn") {
-    const usageMode = asString(data.usageMode);
-    const prev = current.metrics;
-    const isCumulative = usageMode === "cumulative";
+    const baseline = metricsBaseline ?? computeMetricsBaseline(current.metrics, current.events);
     next.metrics = {
-      ...prev,
-      turns: prev.turns + 1,
-      inputTokens: isCumulative
-        ? Math.max(prev.inputTokens, asNumber(data.inputTokens))
-        : prev.inputTokens + asNumber(data.inputTokens),
-      outputTokens: isCumulative
-        ? Math.max(prev.outputTokens, asNumber(data.outputTokens))
-        : prev.outputTokens + asNumber(data.outputTokens),
-      cachedReadTokens: isCumulative
-        ? Math.max(prev.cachedReadTokens, asNumber(data.cachedReadTokens))
-        : prev.cachedReadTokens + asNumber(data.cachedReadTokens),
-      reasoningTokens: isCumulative
-        ? Math.max(prev.reasoningTokens, asNumber(data.reasoningTokens))
-        : prev.reasoningTokens + asNumber(data.reasoningTokens),
-      contextUsed: asNumber(data.contextUsed) || prev.contextUsed,
-      contextLimit: asNumber(data.contextLimit) || prev.contextLimit,
-      costUsd: isCumulative
-        ? Math.max(prev.costUsd, asNumber(data.costUsd))
-        : prev.costUsd + asNumber(data.costUsd),
-      costReported: prev.costReported || asBoolean(data.costReported),
-      durationMs: prev.durationMs + asNumber(data.durationMs),
-      toolCalls: prev.toolCalls + asNumber(data.toolCalls),
-      toolErrors: prev.toolErrors + asNumber(data.toolErrors),
+      ...recomputeMetricsFromTurnEvents(baseline, events),
+      toolCounts: current.metrics.toolCounts,
     };
   } else if (evt.type === "config.updated") {
     const model = asString(data.model);
@@ -847,6 +974,7 @@ export function AgentSessionPage({ workspaceName, sessionId }: AgentSessionPageP
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const timelineEndRef = useRef<HTMLDivElement | null>(null);
   const lastSeqRef = useRef<number>(0);
+  const metricsBaselineRef = useRef<AgentSessionMetrics | null>(null);
 
   const readOnly = Boolean(auth?.readOnly);
 
@@ -866,6 +994,7 @@ export function AgentSessionPage({ workspaceName, sessionId }: AgentSessionPageP
     setError("");
     try {
       const data = await api.getAgentSession(workspaceName, sessionId, 0);
+      metricsBaselineRef.current = computeMetricsBaseline(data.metrics, data.events);
       setDetail(data);
       const maxSeq = data.events.reduce((acc, item) => Math.max(acc, item.seq), 0);
       lastSeqRef.current = maxSeq;
@@ -880,6 +1009,7 @@ export function AgentSessionPage({ workspaceName, sessionId }: AgentSessionPageP
     setLoading(true);
     setDetail(null);
     setDiff(null);
+    metricsBaselineRef.current = null;
     void loadSession();
     void loadDiff();
   }, [loadSession, loadDiff]);
@@ -903,7 +1033,11 @@ export function AgentSessionPage({ workspaceName, sessionId }: AgentSessionPageP
           lastSeqRef.current = Math.max(lastSeqRef.current, evt.seq);
           setStreamConnected(true);
           setStreamBanner("");
-          setDetail((current) => (current ? applyStreamEvent(current, evt) : current));
+          setDetail((current) =>
+            current
+              ? applyStreamEvent(current, evt, metricsBaselineRef.current ?? undefined)
+              : current,
+          );
 
           if (evt.type === "tool.done") {
             const toolKind = asString(evt.data?.kind).toLowerCase();

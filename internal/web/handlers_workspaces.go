@@ -65,11 +65,13 @@ func (s *Server) closeAllWorkspaceAgents() {
 }
 
 func (s *Server) handleStopAllWorkspaces(w http.ResponseWriter, r *http.Request) {
-	s.closeAllWorkspaceAgents()
 	res, err := s.svc.StopAllWorkspaces(r.Context())
 	if err != nil {
 		writeServiceError(w, err)
 		return
+	}
+	if !s.hasLifecycleHook {
+		s.closeAllWorkspaceAgents()
 	}
 	writeJSON(w, http.StatusOK, res)
 }
@@ -91,10 +93,12 @@ func (s *Server) handleStopWorkspace(w http.ResponseWriter, r *http.Request) {
 		writeServiceError(w, err)
 		return
 	}
-	s.closeWorkspaceAgents(name)
 	if err := s.svc.StopWorkspace(r.Context(), name); err != nil {
 		writeServiceError(w, err)
 		return
+	}
+	if !s.hasLifecycleHook {
+		s.closeWorkspaceAgents(name)
 	}
 	writeJSON(w, http.StatusOK, ActionResult{
 		Status:  "ok",
@@ -108,10 +112,12 @@ func (s *Server) handleRestartWorkspace(w http.ResponseWriter, r *http.Request) 
 		writeServiceError(w, err)
 		return
 	}
-	s.closeWorkspaceAgents(name)
 	if err := s.svc.RestartWorkspace(r.Context(), name); err != nil {
 		writeServiceError(w, err)
 		return
+	}
+	if !s.hasLifecycleHook {
+		s.closeWorkspaceAgents(name)
 	}
 	writeJSON(w, http.StatusOK, ActionResult{
 		Status:  "ok",
@@ -126,8 +132,11 @@ func (s *Server) handleRebuildWorkspace(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	s.runStreamableAction(w, r, func(ctx context.Context, out io.Writer) error {
-		s.closeWorkspaceAgents(name)
-		return s.svc.RebuildWorkspace(ctx, name, out)
+		err := s.svc.RebuildWorkspace(ctx, name, out)
+		if err == nil && !s.hasLifecycleHook {
+			s.closeWorkspaceAgents(name)
+		}
+		return err
 	})
 }
 

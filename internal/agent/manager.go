@@ -132,6 +132,10 @@ func (openshellSpawner) Spawn(ctx context.Context, workspace, workdir string, ar
 	}, nil
 }
 
+const gitEmptyTreeHash = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+
+type limitedExecFn func(ctx context.Context, workdir string, maxBytes int, args ...string) (string, bool, error)
+
 // DefaultDiffRunner runs read-only git status, shortstat, and capped diff inside the sandbox.
 func DefaultDiffRunner(ctx context.Context, workspace, workdir string) (*DiffResponse, error) {
 	if err := ValidateWorkspace(workspace); err != nil {
@@ -143,24 +147,29 @@ func DefaultDiffRunner(ctx context.Context, workspace, workdir string) (*DiffRes
 	}
 	wsCfg := openshell.DefaultConfig().ForWorkspace(workspace, "", nil, false, nil)
 	client := openshell.NewClient(wsCfg)
+	return runGitDiff(ctx, cleanDir, client.ExecCaptureLimited)
+}
 
-	statusOut, statusErr := client.ExecCapture(ctx, cleanDir, "git", "status", "--porcelain")
+func runGitDiff(ctx context.Context, cleanDir string, execLimited limitedExecFn) (*DiffResponse, error) {
+	statusOut, _, statusErr := execLimited(ctx, cleanDir, MaxDiffBytes, "git", "status", "--porcelain")
 	if statusErr != nil {
 		return nil, fmt.Errorf("git status in %s: %w (%s)", cleanDir, statusErr, statusOut)
 	}
 
-	shortstatOut, _ := client.ExecCapture(ctx, cleanDir, "git", "diff", "--shortstat")
-	files, added, removed := ParseGitShortstat(shortstatOut)
-
-	diffOut, diffErr := client.ExecCapture(ctx, cleanDir, "git", "diff")
-	if diffErr != nil && diffOut == "" {
-		return nil, fmt.Errorf("git diff in %s: %w", cleanDir, diffErr)
+	baseRef := "HEAD"
+	if _, _, headErr := execLimited(ctx, cleanDir, 4096, "git", "rev-parse", "--verify", "HEAD"); headErr != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		baseRef = gitEmptyTreeHash
 	}
 
-	truncated := false
-	if len(diffOut) > MaxDiffBytes {
-		diffOut = diffOut[:MaxDiffBytes]
-		truncated = true
+	shortstatOut, _, _ := execLimited(ctx, cleanDir, MaxDiffBytes, "git", "diff", "--shortstat", baseRef)
+	files, added, removed := ParseGitShortstat(shortstatOut)
+
+	diffOut, truncated, diffErr := execLimited(ctx, cleanDir, MaxDiffBytes, "git", "diff", baseRef)
+	if diffErr != nil && diffOut == "" {
+		return nil, fmt.Errorf("git diff in %s: %w", cleanDir, diffErr)
 	}
 
 	return &DiffResponse{
@@ -242,14 +251,17 @@ type sessionRuntime struct {
 	procCancel context.CancelFunc
 	procDone   chan struct{}
 	stopping   bool
+	attaching  bool
+	attachDone chan struct{}
 
-	seq          int64
-	nextTurnNum  int
-	activeTurn   *turnAccumulator
-	turnsByID    map[string]TurnMetrics
-	toolCounts   map[string]int
-	replaying    bool
-	lastActivity time.Time
+	seq            int64
+	nextTurnNum    int
+	activeTurn     *turnAccumulator
+	turnsByID      map[string]TurnMetrics
+	toolCounts     map[string]int
+	replaying      bool
+	suppressReplay bool
+	lastActivity   time.Time
 
 	// Cumulative baselines captured at the end of completed turns so cumulative
 	// usage payloads across multiple turns never double count.
@@ -277,14 +289,16 @@ type Manager struct {
 	idleTimeout     time.Duration
 	initTimeout     time.Duration
 
-	mu         sync.RWMutex
-	sessions   map[string]*sessionRuntime // key: workspace + "/" + id
-	fleetSubs  map[uint64]*fleetSub
-	nextSubID  atomic.Uint64
-	closed     bool
-	reaperStop chan struct{}
-	reaperDone chan struct{}
-	closeOnce  sync.Once
+	mu                  sync.RWMutex
+	sessions            map[string]*sessionRuntime // key: workspace + "/" + id
+	startingTotal       int
+	startingByWorkspace map[string]int
+	fleetSubs           map[uint64]*fleetSub
+	nextSubID           atomic.Uint64
+	closed              bool
+	reaperStop          chan struct{}
+	reaperDone          chan struct{}
+	closeOnce           sync.Once
 }
 
 // NewManager creates a Manager and loads previously persisted session metadata from disk.
@@ -323,17 +337,18 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 	}
 
 	m := &Manager{
-		store:           store,
-		spawner:         spawner,
-		diffRunner:      diffRunner,
-		maxPerWorkspace: maxPerWS,
-		maxGlobal:       maxGlobal,
-		idleTimeout:     idleTimeout,
-		initTimeout:     initTimeout,
-		sessions:        make(map[string]*sessionRuntime),
-		fleetSubs:       make(map[uint64]*fleetSub),
-		reaperStop:      make(chan struct{}),
-		reaperDone:      make(chan struct{}),
+		store:               store,
+		spawner:             spawner,
+		diffRunner:          diffRunner,
+		maxPerWorkspace:     maxPerWS,
+		maxGlobal:           maxGlobal,
+		idleTimeout:         idleTimeout,
+		initTimeout:         initTimeout,
+		sessions:            make(map[string]*sessionRuntime),
+		startingByWorkspace: make(map[string]int),
+		fleetSubs:           make(map[uint64]*fleetSub),
+		reaperStop:          make(chan struct{}),
+		reaperDone:          make(chan struct{}),
 	}
 
 	if err := m.loadPersistedSessions(); err != nil {
@@ -372,24 +387,58 @@ func (m *Manager) loadPersistedSessions() error {
 		lastSeq, _ := m.store.LastSeq(sum.Workspace, sum.ID)
 		turns, _ := m.store.SessionTurnMetrics(sum.ID)
 		turnsMap := make(map[string]TurnMetrics, len(turns))
+		var (
+			baseCumInput     int64
+			baseCumOutput    int64
+			baseCumCached    int64
+			baseCumReasoning int64
+			baseCumCost      float64
+		)
 		for _, t := range turns {
 			turnsMap[t.TurnID] = t
+			baseCumInput += t.InputTokens
+			baseCumOutput += t.OutputTokens
+			baseCumCached += t.CachedReadTokens
+			baseCumReasoning += t.ReasoningTokens
+			if t.CostReported {
+				baseCumCost += t.CostUSD
+			}
+		}
+		if sum.Metrics.InputTokens > baseCumInput {
+			baseCumInput = sum.Metrics.InputTokens
+		}
+		if sum.Metrics.OutputTokens > baseCumOutput {
+			baseCumOutput = sum.Metrics.OutputTokens
+		}
+		if sum.Metrics.CachedReadTokens > baseCumCached {
+			baseCumCached = sum.Metrics.CachedReadTokens
+		}
+		if sum.Metrics.ReasoningTokens > baseCumReasoning {
+			baseCumReasoning = sum.Metrics.ReasoningTokens
+		}
+		if sum.Metrics.CostReported && sum.Metrics.CostUSD > baseCumCost {
+			baseCumCost = sum.Metrics.CostUSD
 		}
 		toolCounts := make(map[string]int, len(sum.Metrics.ToolCounts))
 		for k, v := range sum.Metrics.ToolCounts {
 			toolCounts[k] = v
 		}
 		rt := &sessionRuntime{
-			summary:        sum,
-			driver:         drv,
-			seq:            lastSeq,
-			nextTurnNum:    max(sum.Metrics.Turns, len(turns)),
-			turnsByID:      turnsMap,
-			toolCounts:     toolCounts,
-			lastActivity:   sum.UpdatedAt,
-			pendingPerms:   make(map[string]*pendingPermEntry),
-			pendingElicits: make(map[string]*pendingElicitEntry),
-			subs:           make(map[uint64]*sessionSub),
+			summary:          sum,
+			driver:           drv,
+			seq:              lastSeq,
+			nextTurnNum:      max(sum.Metrics.Turns, len(turns)),
+			turnsByID:        turnsMap,
+			toolCounts:       toolCounts,
+			lastActivity:     sum.UpdatedAt,
+			baseCumInput:     baseCumInput,
+			baseCumOutput:    baseCumOutput,
+			baseCumCached:    baseCumCached,
+			baseCumReasoning: baseCumReasoning,
+			baseCumCost:      baseCumCost,
+			pendingPerms:     make(map[string]*pendingPermEntry),
+			pendingElicits:   make(map[string]*pendingElicitEntry),
+			subs:             make(map[uint64]*sessionSub),
 		}
 		m.sessions[sessionKey(sum.Workspace, sum.ID)] = rt
 		if needsSave {
@@ -437,11 +486,20 @@ func (m *Manager) LaunchSession(ctx context.Context, workspace string, req Launc
 		}
 		return m.GetSession(workspace, existingID, 0)
 	}
-	if err := m.checkLimitsLocked(workspace); err != nil {
+	if err := m.reserveSpawnSlotLocked(workspace); err != nil {
 		m.mu.Unlock()
 		return nil, err
 	}
 	m.mu.Unlock()
+
+	slotReserved := true
+	releaseSlot := func() {
+		if slotReserved {
+			slotReserved = false
+			m.releaseSpawnSlot(workspace)
+		}
+	}
+	defer releaseSlot()
 
 	id, err := generateSessionID()
 	if err != nil {
@@ -484,11 +542,15 @@ func (m *Manager) LaunchSession(ctx context.Context, workspace string, req Launc
 
 	m.mu.Lock()
 	if m.closed {
+		m.releaseSpawnSlotLocked(workspace)
+		slotReserved = false
 		m.mu.Unlock()
 		m.stopRuntime(rt)
 		return nil, fmt.Errorf("%w: agent manager is closed", ErrConflict)
 	}
 	if existingID := m.findActiveTrackedByNativeLocked(workspace, agentKind, resumeNativeID); existingID != "" {
+		m.releaseSpawnSlotLocked(workspace)
+		slotReserved = false
 		m.mu.Unlock()
 		m.stopRuntime(rt)
 		if strings.TrimSpace(req.Prompt) != "" {
@@ -498,12 +560,9 @@ func (m *Manager) LaunchSession(ctx context.Context, workspace string, req Launc
 		}
 		return m.GetSession(workspace, existingID, 0)
 	}
-	if err := m.checkLimitsLocked(workspace); err != nil {
-		m.mu.Unlock()
-		m.stopRuntime(rt)
-		return nil, err
-	}
 	m.sessions[sessionKey(workspace, id)] = rt
+	m.releaseSpawnSlotLocked(workspace)
+	slotReserved = false
 	m.mu.Unlock()
 
 	rt.mu.Lock()
@@ -610,6 +669,7 @@ func (m *Manager) attachProcess(ctx context.Context, rt *sessionRuntime, resumeN
 	if resumeNativeID != "" {
 		rt.mu.Lock()
 		rt.replaying = true
+		rt.suppressReplay = rt.seq > 0
 		rt.mu.Unlock()
 
 		loadParams := map[string]any{
@@ -621,6 +681,7 @@ func (m *Manager) attachProcess(ctx context.Context, rt *sessionRuntime, resumeN
 
 		rt.mu.Lock()
 		rt.replaying = false
+		rt.suppressReplay = false
 		rt.mu.Unlock()
 
 		if err != nil {
@@ -781,81 +842,119 @@ func (m *Manager) SendPrompt(ctx context.Context, workspace, id string, req Prom
 		return err
 	}
 
-	rt.mu.Lock()
-	if rt.summary.Status == StatusArchived {
+	for {
+		rt.mu.Lock()
+		if rt.summary.Status == StatusArchived {
+			rt.mu.Unlock()
+			return fmt.Errorf("%w: cannot prompt an archived session", ErrConflict)
+		}
+
+		// Mid-turn steering path.
+		if rt.activeTurn != nil {
+			if !req.Steer {
+				rt.mu.Unlock()
+				return fmt.Errorf("%w: session %s is already processing a turn", ErrConflict, id)
+			}
+			if !rt.summary.SupportsSteering {
+				rt.mu.Unlock()
+				return fmt.Errorf("%w: agent %s does not support mid-turn steering", ErrConflict, rt.summary.Agent)
+			}
+			client := rt.client
+			nativeID := rt.summary.NativeSessionID
+			turnID := rt.activeTurn.turnID
+			if client == nil {
+				rt.mu.Unlock()
+				return fmt.Errorf("%w: session has no active transport", ErrConflict)
+			}
+			m.emitEventLocked(rt, EventMessageComplete, turnID, map[string]any{
+				"turnId": turnID,
+				"role":   "user",
+				"text":   req.Prompt,
+				"steer":  true,
+			})
+			rt.lastActivity = time.Now().UTC()
+			rt.mu.Unlock()
+
+			_, err := client.Call(ctx, "_session/steering", map[string]any{
+				"sessionId": nativeID,
+				"prompt": []map[string]any{
+					{"type": "text", "text": req.Prompt},
+				},
+			})
+			if err != nil {
+				return fmt.Errorf("acp _session/steering failed: %w", err)
+			}
+			return nil
+		}
+
+		if rt.client != nil && !rt.attaching {
+			break
+		}
+
+		if rt.attaching {
+			waitCh := rt.attachDone
+			rt.mu.Unlock()
+			select {
+			case <-waitCh:
+				continue
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+
+		// Claim per-session reattachment before reserving a manager spawn slot so
+		// concurrent prompts never spawn duplicate child processes.
+		attachDone := make(chan struct{})
+		rt.attaching = true
+		rt.attachDone = attachDone
+		resumeID := rt.summary.NativeSessionID
 		rt.mu.Unlock()
-		return fmt.Errorf("%w: cannot prompt an archived session", ErrConflict)
-	}
 
-	// Mid-turn steering path.
-	if rt.activeTurn != nil {
-		if !req.Steer {
-			rt.mu.Unlock()
-			return fmt.Errorf("%w: session %s is already processing a turn", ErrConflict, id)
-		}
-		if !rt.summary.SupportsSteering {
-			rt.mu.Unlock()
-			return fmt.Errorf("%w: agent %s does not support mid-turn steering", ErrConflict, rt.summary.Agent)
-		}
-		client := rt.client
-		nativeID := rt.summary.NativeSessionID
-		turnID := rt.activeTurn.turnID
-		if client == nil {
-			rt.mu.Unlock()
-			return fmt.Errorf("%w: session has no active transport", ErrConflict)
-		}
-		m.emitEventLocked(rt, EventMessageComplete, turnID, map[string]any{
-			"turnId": turnID,
-			"role":   "user",
-			"text":   req.Prompt,
-			"steer":  true,
-		})
-		rt.lastActivity = time.Now().UTC()
-		rt.mu.Unlock()
-
-		_, err := client.Call(ctx, "_session/steering", map[string]any{
-			"sessionId": nativeID,
-			"prompt": []map[string]any{
-				{"type": "text", "text": req.Prompt},
-			},
-		})
-		if err != nil {
-			return fmt.Errorf("acp _session/steering failed: %w", err)
-		}
-		return nil
-	}
-
-	needAttach := rt.client == nil
-	resumeID := rt.summary.NativeSessionID
-	rt.mu.Unlock()
-
-	if needAttach {
 		m.mu.Lock()
 		if m.closed {
 			m.mu.Unlock()
+			rt.mu.Lock()
+			rt.attaching = false
+			rt.attachDone = nil
+			close(attachDone)
+			rt.mu.Unlock()
 			return fmt.Errorf("%w: agent manager is closed", ErrConflict)
 		}
-		if err := m.checkLimitsLocked(workspace); err != nil {
+		if err := m.reserveSpawnSlotLocked(workspace); err != nil {
 			m.mu.Unlock()
+			rt.mu.Lock()
+			rt.attaching = false
+			rt.attachDone = nil
+			close(attachDone)
+			rt.mu.Unlock()
 			return err
 		}
 		m.mu.Unlock()
 
-		if err := m.attachProcess(ctx, rt, resumeID); err != nil {
-			return err
+		attachErr := m.attachProcess(ctx, rt, resumeID)
+
+		// Atomically release the spawn slot and clear rt.attaching while keeping lock
+		// order strictly m.mu -> rt.mu.
+		m.mu.Lock()
+		closed := m.closed
+		m.releaseSpawnSlotLocked(workspace)
+		rt.mu.Lock()
+		rt.attaching = false
+		rt.attachDone = nil
+		close(attachDone)
+		rt.mu.Unlock()
+		m.mu.Unlock()
+
+		if attachErr != nil {
+			return attachErr
+		}
+		if closed {
+			m.stopRuntime(rt)
+			return fmt.Errorf("%w: agent manager is closed", ErrConflict)
 		}
 	}
 
-	rt.mu.Lock()
-	if rt.activeTurn != nil {
-		rt.mu.Unlock()
-		return fmt.Errorf("%w: session %s is already processing a turn", ErrConflict, id)
-	}
-	if rt.client == nil {
-		rt.mu.Unlock()
-		return fmt.Errorf("%w: session transport unavailable", ErrConflict)
-	}
-
+	// rt.mu is held here with rt.client != nil, !rt.attaching, rt.activeTurn == nil.
 	rt.nextTurnNum++
 	turnID := fmt.Sprintf("turn-%04d", rt.nextTurnNum)
 	now := time.Now().UTC()
@@ -894,18 +993,16 @@ func (m *Manager) SendPrompt(ctx context.Context, workspace, id string, req Prom
 	client := rt.client
 	procCtx := rt.procCtx
 	nativeID := rt.summary.NativeSessionID
-	ws := rt.summary.Workspace
-	wd := rt.summary.Workdir
 	rt.wg.Add(1)
 	rt.mu.Unlock()
 
 	m.broadcastFleet("session.updated", &sumCopy)
 
-	go m.runPromptTurn(rt, client, procCtx, ws, wd, nativeID, turnID, req.Prompt)
+	go m.runPromptTurn(rt, client, procCtx, nativeID, turnID, req.Prompt)
 	return nil
 }
 
-func (m *Manager) runPromptTurn(rt *sessionRuntime, client *ACPClient, procCtx context.Context, workspace, workdir, nativeID, turnID, prompt string) {
+func (m *Manager) runPromptTurn(rt *sessionRuntime, client *ACPClient, procCtx context.Context, nativeID, turnID, prompt string) {
 	defer rt.wg.Done()
 
 	resRaw, err := client.Call(procCtx, "session/prompt", map[string]any{
@@ -915,18 +1012,6 @@ func (m *Manager) runPromptTurn(rt *sessionRuntime, client *ACPClient, procCtx c
 		},
 	})
 
-	// Capture best-effort git diff shortstat when a diffRunner is available.
-	var diffFiles, diffAdded, diffRemoved int
-	if m.diffRunner != nil && procCtx.Err() == nil {
-		diffCtx, cancelDiff := context.WithTimeout(procCtx, 3*time.Second)
-		if diffResp, diffErr := m.diffRunner(diffCtx, workspace, workdir); diffErr == nil && diffResp != nil {
-			diffFiles = diffResp.FilesChanged
-			diffAdded = diffResp.LinesAdded
-			diffRemoved = diffResp.LinesRemoved
-		}
-		cancelDiff()
-	}
-
 	rt.mu.Lock()
 	turn := rt.activeTurn
 	now := time.Now().UTC()
@@ -935,9 +1020,6 @@ func (m *Manager) runPromptTurn(rt *sessionRuntime, client *ACPClient, procCtx c
 	if turn != nil && turn.turnID == turnID {
 		turn.metrics.DurationMS = time.Since(turn.startedAt).Milliseconds()
 		turn.metrics.Timestamp = now
-		turn.metrics.FilesChanged = diffFiles
-		turn.metrics.LinesAdded = diffAdded
-		turn.metrics.LinesRemoved = diffRemoved
 		if turn.metrics.Model == "" {
 			turn.metrics.Model = rt.summary.Model
 		}
@@ -1495,6 +1577,8 @@ func (m *Manager) CloseAll() {
 func (m *Manager) stopRuntime(rt *sessionRuntime) {
 	rt.mu.Lock()
 	rt.stopping = true
+	ws := rt.summary.Workspace
+	id := rt.summary.ID
 	cancel := rt.procCancel
 	client := rt.client
 	proc := rt.proc
@@ -1521,6 +1605,50 @@ func (m *Manager) stopRuntime(rt *sessionRuntime) {
 		client.Wait()
 	}
 	rt.wg.Wait()
+
+	m.mu.RLock()
+	tracked := m.sessions[sessionKey(ws, id)] == rt
+	m.mu.RUnlock()
+	if !tracked {
+		return
+	}
+
+	var broadcastSum *SessionSummary
+	rt.mu.Lock()
+	if rt.summary.Status != StatusArchived {
+		changed := false
+		if len(rt.pendingPerms) > 0 || len(rt.pendingElicits) > 0 ||
+			rt.summary.PendingApprovals != 0 || rt.summary.PendingElicitations != 0 {
+			clear(rt.pendingPerms)
+			clear(rt.pendingElicits)
+			rt.summary.PendingApprovals = 0
+			rt.summary.PendingElicitations = 0
+			changed = true
+		}
+		switch rt.summary.Status {
+		case StatusStarting, StatusWorking, StatusWaitingApproval, StatusWaitingInput:
+			rt.summary.Status = StatusIdle
+			rt.summary.UpdatedAt = time.Now().UTC()
+			m.emitEventLocked(rt, EventSessionStatus, "", map[string]any{
+				"status": string(StatusIdle),
+			})
+			changed = true
+		default:
+			if changed {
+				rt.summary.UpdatedAt = time.Now().UTC()
+			}
+		}
+		if changed {
+			sumCopy := cloneSummary(rt.summary)
+			_ = m.store.UpsertSession(sumCopy)
+			broadcastSum = &sumCopy
+		}
+	}
+	rt.mu.Unlock()
+
+	if broadcastSum != nil {
+		m.broadcastFleet("session.updated", broadcastSum)
+	}
 }
 
 func (m *Manager) idleReaperLoop() {
@@ -1559,7 +1687,7 @@ func (m *Manager) reapIdleProcesses(now time.Time) {
 
 	for _, rt := range runtimes {
 		rt.mu.Lock()
-		isIdleLive := rt.client != nil && rt.summary.Status == StatusIdle && rt.activeTurn == nil && now.Sub(rt.lastActivity) >= m.idleTimeout
+		isIdleLive := rt.client != nil && !rt.attaching && rt.summary.Status == StatusIdle && rt.activeTurn == nil && now.Sub(rt.lastActivity) >= m.idleTimeout
 		rt.mu.Unlock()
 		if isIdleLive {
 			m.stopRuntime(rt)
@@ -1599,7 +1727,7 @@ func (m *Manager) checkLimitsLocked(workspace string) error {
 	var globalLive, wsLive int
 	for _, rt := range m.sessions {
 		rt.mu.Lock()
-		live := rt.client != nil
+		live := rt.client != nil && !rt.attaching
 		ws := rt.summary.Workspace
 		rt.mu.Unlock()
 		if live {
@@ -1609,13 +1737,41 @@ func (m *Manager) checkLimitsLocked(workspace string) error {
 			}
 		}
 	}
-	if wsLive >= m.maxPerWorkspace {
-		return fmt.Errorf("%w: workspace %q already has %d live agent sessions (max %d)", ErrLimitReached, workspace, wsLive, m.maxPerWorkspace)
+	globalTotal := globalLive + m.startingTotal
+	wsTotal := wsLive + m.startingByWorkspace[workspace]
+	if wsTotal >= m.maxPerWorkspace {
+		return fmt.Errorf("%w: workspace %q already has %d live agent sessions (max %d)", ErrLimitReached, workspace, wsTotal, m.maxPerWorkspace)
 	}
-	if globalLive >= m.maxGlobal {
-		return fmt.Errorf("%w: global live agent session limit reached (%d/%d)", ErrLimitReached, globalLive, m.maxGlobal)
+	if globalTotal >= m.maxGlobal {
+		return fmt.Errorf("%w: global live agent session limit reached (%d/%d)", ErrLimitReached, globalTotal, m.maxGlobal)
 	}
 	return nil
+}
+
+func (m *Manager) reserveSpawnSlotLocked(workspace string) error {
+	if err := m.checkLimitsLocked(workspace); err != nil {
+		return err
+	}
+	m.startingTotal++
+	m.startingByWorkspace[workspace]++
+	return nil
+}
+
+func (m *Manager) releaseSpawnSlotLocked(workspace string) {
+	if m.startingTotal > 0 {
+		m.startingTotal--
+	}
+	if n := m.startingByWorkspace[workspace]; n > 1 {
+		m.startingByWorkspace[workspace] = n - 1
+	} else {
+		delete(m.startingByWorkspace, workspace)
+	}
+}
+
+func (m *Manager) releaseSpawnSlot(workspace string) {
+	m.mu.Lock()
+	m.releaseSpawnSlotLocked(workspace)
+	m.mu.Unlock()
 }
 
 func (m *Manager) lookupSession(workspace, id string) (*sessionRuntime, error) {
@@ -1669,6 +1825,9 @@ func (m *Manager) handleNotification(rt *sessionRuntime, method string, params j
 	var broadcastSum *SessionSummary
 	switch kind {
 	case "agent_message_chunk":
+		if rt.replaying && rt.suppressReplay {
+			break
+		}
 		text := extractContentText(update)
 		if text != "" {
 			m.emitEventLocked(rt, EventMessageDelta, turnID, map[string]any{
@@ -1679,6 +1838,9 @@ func (m *Manager) handleNotification(rt *sessionRuntime, method string, params j
 		}
 
 	case "agent_thought_chunk":
+		if rt.replaying && rt.suppressReplay {
+			break
+		}
 		text := extractContentText(update)
 		if text != "" {
 			m.emitEventLocked(rt, EventMessageDelta, turnID, map[string]any{
@@ -1689,8 +1851,11 @@ func (m *Manager) handleNotification(rt *sessionRuntime, method string, params j
 		}
 
 	case "user_message_chunk":
+		if rt.replaying && rt.suppressReplay {
+			break
+		}
 		text := extractContentText(update)
-		if text != "" && !rt.replaying {
+		if text != "" {
 			m.emitEventLocked(rt, EventMessageComplete, turnID, map[string]any{
 				"turnId": turnID,
 				"role":   "user",
@@ -1699,6 +1864,9 @@ func (m *Manager) handleNotification(rt *sessionRuntime, method string, params j
 		}
 
 	case "tool_call":
+		if rt.replaying && rt.suppressReplay {
+			break
+		}
 		toolCallID := firstString(update, "toolCallId", "id")
 		toolKind := normalizeToolKind(firstString(update, "kind"))
 		title := firstString(update, "title", "name")
@@ -1732,6 +1900,9 @@ func (m *Manager) handleNotification(rt *sessionRuntime, method string, params j
 		m.emitEventLocked(rt, EventToolStart, turnID, data)
 
 	case "tool_call_update":
+		if rt.replaying && rt.suppressReplay {
+			break
+		}
 		toolCallID := firstString(update, "toolCallId", "id")
 		toolKind := normalizeToolKind(firstString(update, "kind"))
 		if toolKind == "other" && rt.activeTurn != nil && toolCallID != "" {
@@ -2101,6 +2272,34 @@ func (m *Manager) handleTransportClose(rt *sessionRuntime, readErr error) {
 }
 
 func (m *Manager) recordUsageNotificationLocked(rt *sessionRuntime, turnID string, parsed TurnMetrics, mode string) {
+	if rt.replaying {
+		if parsed.Model != "" && rt.summary.Model == "" {
+			rt.summary.Model = parsed.Model
+		}
+		if parsed.InputTokens > rt.baseCumInput {
+			rt.baseCumInput = parsed.InputTokens
+		}
+		if parsed.OutputTokens > rt.baseCumOutput {
+			rt.baseCumOutput = parsed.OutputTokens
+		}
+		if parsed.CachedReadTokens > rt.baseCumCached {
+			rt.baseCumCached = parsed.CachedReadTokens
+		}
+		if parsed.ReasoningTokens > rt.baseCumReasoning {
+			rt.baseCumReasoning = parsed.ReasoningTokens
+		}
+		if parsed.CostReported && parsed.CostUSD > rt.baseCumCost {
+			rt.baseCumCost = parsed.CostUSD
+		}
+		if parsed.ContextUsed > 0 {
+			rt.summary.Metrics.ContextUsed = parsed.ContextUsed
+		}
+		if parsed.ContextLimit > 0 {
+			rt.summary.Metrics.ContextLimit = parsed.ContextLimit
+		}
+		return
+	}
+
 	if rt.activeTurn != nil {
 		m.applyUsageToTurnLocked(rt, rt.activeTurn, parsed, mode)
 		rt.turnsByID[rt.activeTurn.turnID] = rt.activeTurn.metrics
@@ -2309,11 +2508,14 @@ func (m *Manager) emitEventLocked(rt *sessionRuntime, eventType, turnID string, 
 
 	_ = m.store.AppendEvent(rt.summary.Workspace, rt.summary.ID, ev)
 
-	for _, sub := range rt.subs {
+	for subID, sub := range rt.subs {
 		select {
 		case sub.ch <- ev:
 		default:
-			// Slow consumer: drop newest rather than blocking ACP reader loop.
+			// Slow consumer overflow: close and unregister so EventSource reconnects
+			// from its last delivered sequence without permanent Last-Event-ID gaps.
+			delete(rt.subs, subID)
+			sub.once.Do(func() { close(sub.ch) })
 		}
 	}
 }
@@ -2329,6 +2531,8 @@ func (m *Manager) broadcastFleet(eventType string, sum *SessionSummary) {
 
 func (m *Manager) broadcastFleetID(eventType, workspace, sessionID string, sum *SessionSummary) {
 	m.mu.RLock()
+	defer m.mu.RUnlock()
+
 	pendingAttention := 0
 	for _, rt := range m.sessions {
 		rt.mu.Lock()
@@ -2337,11 +2541,6 @@ func (m *Manager) broadcastFleetID(eventType, workspace, sessionID string, sum *
 		}
 		rt.mu.Unlock()
 	}
-	subs := make([]*fleetSub, 0, len(m.fleetSubs))
-	for _, sub := range m.fleetSubs {
-		subs = append(subs, sub)
-	}
-	m.mu.RUnlock()
 
 	ev := FleetEvent{
 		Type:                  eventType,
@@ -2356,7 +2555,7 @@ func (m *Manager) broadcastFleetID(eventType, workspace, sessionID string, sum *
 		ev.SessionID = copied.ID
 		ev.Session = &copied
 	}
-	for _, sub := range subs {
+	for _, sub := range m.fleetSubs {
 		select {
 		case sub.ch <- ev:
 		default:

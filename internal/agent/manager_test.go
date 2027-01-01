@@ -2,13 +2,18 @@ package agent
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -25,6 +30,7 @@ type fakeACPProcess struct {
 	errW *io.PipeWriter
 
 	writeMu sync.Mutex
+	stopped chan struct{}
 	done    chan struct{}
 	once    sync.Once
 
@@ -39,14 +45,26 @@ type fakeACPProcess struct {
 }
 
 type fakeServerOpts struct {
-	nativeID         string
-	supportsSteering bool
-	requirePerm      bool
-	requireElicit    bool
-	useDeltaUsage    bool
-	blockUntilCancel bool
-	failAuthOnPrompt bool
-	replayOnLoad     bool
+	nativeID            string
+	supportsSteering    bool
+	requirePerm         bool
+	requireElicit       bool
+	useDeltaUsage       bool
+	blockUntilCancel    bool
+	failAuthOnPrompt    bool
+	replayOnLoad        bool
+	replayNoTurnID      bool
+	replayHistoryOnLoad bool
+	initGate            <-chan struct{}
+	onInitArrived       func()
+	loadGate            <-chan struct{}
+	onLoadArrived       func()
+	cumInputOffset      int64
+	cumOutputOffset     int64
+	cumCostOffset       float64
+	cumInputSeq         []int64
+	cumOutputSeq        []int64
+	cumCostSeq          []float64
 }
 
 func newFakeACPProcess(opts fakeServerOpts) *fakeACPProcess {
@@ -63,6 +81,7 @@ func newFakeACPProcess(opts fakeServerOpts) *fakeACPProcess {
 		s2cW:           s2cW,
 		errR:           errR,
 		errW:           errW,
+		stopped:        make(chan struct{}),
 		done:           make(chan struct{}),
 		opts:           opts,
 		cancelReceived: make(chan struct{}, 4),
@@ -82,6 +101,7 @@ func (p *fakeACPProcess) Wait() error {
 }
 func (p *fakeACPProcess) Kill() error {
 	p.once.Do(func() {
+		close(p.stopped)
 		_ = p.c2sW.Close()
 		_ = p.c2sR.Close()
 		_ = p.s2cW.Close()
@@ -125,6 +145,16 @@ func (p *fakeACPProcess) serve() {
 
 		switch method {
 		case "initialize":
+			if p.opts.onInitArrived != nil {
+				p.opts.onInitArrived()
+			}
+			if p.opts.initGate != nil {
+				select {
+				case <-p.opts.initGate:
+				case <-p.done:
+					return
+				}
+			}
 			caps := map[string]any{
 				"loadSession": true,
 			}
@@ -162,24 +192,98 @@ func (p *fakeACPProcess) serve() {
 			})
 
 		case "session/load":
-			if p.opts.replayOnLoad {
-				// Replay Turn 1 usage to verify idempotent overwrite!
+			if p.opts.onLoadArrived != nil {
+				p.opts.onLoadArrived()
+			}
+			if p.opts.loadGate != nil {
+				select {
+				case <-p.opts.loadGate:
+				case <-p.done:
+					return
+				}
+			}
+			if p.opts.replayHistoryOnLoad {
 				p.send(map[string]any{
 					"jsonrpc": "2.0",
 					"method":  "session/update",
 					"params": map[string]any{
 						"sessionId": p.opts.nativeID,
 						"update": map[string]any{
-							"sessionUpdate": "usage_update",
-							"turnId":        "turn-0001",
-							"used":          1200,
-							"size":          128000,
-							"usage": map[string]any{
-								"inputTokens":  500,
-								"outputTokens": 120,
-							},
-							"cost": map[string]any{"amount": 0.01, "currency": "USD"},
+							"sessionUpdate": "user_message_chunk",
+							"content":       map[string]any{"type": "text", "text": "Replayed user message"},
 						},
+					},
+				})
+				p.send(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"sessionId": p.opts.nativeID,
+						"update": map[string]any{
+							"sessionUpdate": "agent_thought_chunk",
+							"content":       map[string]any{"type": "text", "text": "Replayed thought"},
+						},
+					},
+				})
+				p.send(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"sessionId": p.opts.nativeID,
+						"update": map[string]any{
+							"sessionUpdate": "tool_call",
+							"toolCallId":    "tc-replay-1",
+							"kind":          "execute",
+							"title":         "Replayed tool",
+						},
+					},
+				})
+				p.send(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"sessionId": p.opts.nativeID,
+						"update": map[string]any{
+							"sessionUpdate": "tool_call_update",
+							"toolCallId":    "tc-replay-1",
+							"status":        "completed",
+							"rawOutput":     "ok",
+						},
+					},
+				})
+				p.send(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"sessionId": p.opts.nativeID,
+						"update": map[string]any{
+							"sessionUpdate": "agent_message_chunk",
+							"content":       map[string]any{"type": "text", "text": "Replayed assistant reply"},
+						},
+					},
+				})
+			}
+			if p.opts.replayOnLoad {
+				// Replay Turn 1 usage to verify baseline establishment without overwriting turns.
+				usageUpdate := map[string]any{
+					"sessionUpdate": "usage_update",
+					"used":          1200,
+					"size":          128000,
+					"usage": map[string]any{
+						"inputTokens":  500,
+						"outputTokens": 120,
+					},
+					"cost": map[string]any{"amount": 0.01, "currency": "USD"},
+				}
+				if !p.opts.replayNoTurnID {
+					usageUpdate["turnId"] = "turn-0001"
+				}
+				p.send(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"sessionId": p.opts.nativeID,
+						"update":    usageUpdate,
 					},
 				})
 			}
@@ -316,6 +420,8 @@ func (p *fakeACPProcess) handlePrompt(reqID any) {
 				"result":  map[string]any{"stopReason": "cancelled"},
 			})
 			return
+		case <-p.stopped:
+			return
 		case <-p.done:
 			return
 		}
@@ -345,6 +451,8 @@ func (p *fakeACPProcess) handlePrompt(reqID any) {
 				"result":  map[string]any{"stopReason": "cancelled"},
 			})
 			return
+		case <-p.stopped:
+			return
 		case <-p.done:
 			return
 		}
@@ -358,6 +466,8 @@ func (p *fakeACPProcess) handlePrompt(reqID any) {
 				"id":      reqID,
 				"result":  map[string]any{"stopReason": "cancelled"},
 			})
+			return
+		case <-p.stopped:
 			return
 		case <-p.done:
 			return
@@ -425,13 +535,22 @@ func (p *fakeACPProcess) handlePrompt(reqID any) {
 
 	// Cumulative usage: emit mid-turn usage_update AND same cumulative total in prompt response.
 	// Turn 1 cumulative: 500 in, 120 out, $0.01. Turn 2 cumulative: 1200 in, 320 out, $0.03 (delta: 700 in, 200 out, $0.02).
-	cumIn := int64(500)
-	cumOut := int64(120)
-	cumCost := 0.01
+	cumIn := int64(500) + p.opts.cumInputOffset
+	cumOut := int64(120) + p.opts.cumOutputOffset
+	cumCost := 0.01 + p.opts.cumCostOffset
 	if turnNum >= 2 {
-		cumIn = 1200
-		cumOut = 320
-		cumCost = 0.03
+		cumIn = int64(1200) + p.opts.cumInputOffset
+		cumOut = int64(320) + p.opts.cumOutputOffset
+		cumCost = 0.03 + p.opts.cumCostOffset
+	}
+	if idx := turnNum - 1; idx < len(p.opts.cumInputSeq) {
+		cumIn = p.opts.cumInputSeq[idx]
+	}
+	if idx := turnNum - 1; idx < len(p.opts.cumOutputSeq) {
+		cumOut = p.opts.cumOutputSeq[idx]
+	}
+	if idx := turnNum - 1; idx < len(p.opts.cumCostSeq) {
+		cumCost = p.opts.cumCostSeq[idx]
 	}
 	p.send(map[string]any{
 		"jsonrpc": "2.0",
@@ -539,7 +658,7 @@ func TestManagerFullLifecycleReloadAndMetrics(t *testing.T) {
 	if detail.Status != StatusIdle || !detail.SupportsSteering || detail.Model != "gpt-5" {
 		t.Fatalf("unexpected launched detail: %+v", detail)
 	}
-	if !strings.Contains(detail.ResumeCommand, "dotdev agent opencode -w demo -- -s native-123") {
+	if !strings.Contains(detail.ResumeCommand, "dotdev agent -w demo opencode -s 'native-123'") {
 		t.Fatalf("unexpected resume command: %q", detail.ResumeCommand)
 	}
 
@@ -722,12 +841,16 @@ func TestManagerFullLifecycleReloadAndMetrics(t *testing.T) {
 
 	// Re-attaching the original reloaded session via SendPrompt triggers session/load replay
 	// of turn-0001 without double-counting turn-0001's metrics!
+	// The resumed ACP server reports cumulative totals continuing from 1200/320/$0.03 -> 1700/440/$0.04.
 	spawner.mu.Lock()
 	spawner.factory = func(workspace, workdir string, argv []string) *fakeACPProcess {
 		return newFakeACPProcess(fakeServerOpts{
-			nativeID:     "native-123",
-			requirePerm:  false,
-			replayOnLoad: true,
+			nativeID:        "native-123",
+			requirePerm:     false,
+			replayOnLoad:    true,
+			cumInputOffset:  1200,
+			cumOutputOffset: 320,
+			cumCostOffset:   0.03,
 		})
 	}
 	spawner.mu.Unlock()
@@ -742,9 +865,13 @@ func TestManagerFullLifecycleReloadAndMetrics(t *testing.T) {
 	if err != nil {
 		t.Fatalf("QueryMetrics after reload: %v", err)
 	}
-	// turn-0001 (500 in, replayed idempotently) + turn-0002 (700 in) + turn-0003 (500 in) = 1700 in.
+	// turn-0001 (500 in) + turn-0002 (700 in) + turn-0003 (1700-1200=500 in) = 1700 in (not 2900).
 	if afterReloadMetrics.TotalTurns != 3 || afterReloadMetrics.InputTokens != 1700 {
 		t.Fatalf("metrics double-counted after session/load replay: %+v", afterReloadMetrics)
+	}
+	// Verify dirty-tree shortstat from diffRunner was NOT stamped/summed onto turn metrics.
+	if b := afterReloadMetrics.ByWorkspace["demo"]; b.FilesChanged != 0 || b.LinesAdded != 0 || b.LinesRemoved != 0 {
+		t.Fatalf("expected turn metrics not to sum live dirty-tree diff stats, got %+v", b)
 	}
 
 	// Archive then purge.
@@ -856,7 +983,7 @@ func TestManagerDeltaUsageCancelAuthErrorAndLimits(t *testing.T) {
 			return got != nil && got.Status == StatusFailed && got.NeedsLogin
 		})
 		got, _ := mgr.GetSession("ws1", s1.ID, 0)
-		if !strings.Contains(got.LoginCommand, "dotdev agent copilot -w ws1") {
+		if !strings.Contains(got.LoginCommand, "dotdev agent -w ws1 copilot") {
 			t.Fatalf("unexpected LoginCommand: %q", got.LoginCommand)
 		}
 
@@ -942,6 +1069,689 @@ func TestParseGitShortstat(t *testing.T) {
 		f, a, r := ParseGitShortstat(tc.in)
 		if f != tc.files || a != tc.inL || r != tc.dL {
 			t.Fatalf("ParseGitShortstat(%q) = (%d,%d,%d), want (%d,%d,%d)", tc.in, f, a, r, tc.files, tc.inL, tc.dL)
+		}
+	}
+}
+
+func TestRunGitDiffStagedUnstagedAndUnborn(t *testing.T) {
+	gitBin, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git not available")
+	}
+
+	repo := t.TempDir()
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command(gitBin, args...)
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Test",
+			"GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=Test",
+			"GIT_COMMITTER_EMAIL=test@example.com",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+		}
+	}
+
+	execLocalLimited := func(ctx context.Context, workdir string, maxBytes int, args ...string) (string, bool, error) {
+		cmd := exec.CommandContext(ctx, args[0], args[1:]...)
+		cmd.Dir = workdir
+		var buf bytes.Buffer
+		cmd.Stdout = &buf
+		cmd.Stderr = &buf
+		err := cmd.Run()
+		out := buf.String()
+		truncated := false
+		if len(out) > maxBytes {
+			out = out[:maxBytes]
+			truncated = true
+		}
+		return strings.TrimSpace(out), truncated, err
+	}
+
+	runGit("init")
+
+	// 1. Unborn repo with a staged file (no HEAD commit yet).
+	if err := os.WriteFile(filepath.Join(repo, "hello.txt"), []byte("line1\nline2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "hello.txt")
+
+	unbornDiff, err := runGitDiff(context.Background(), repo, execLocalLimited)
+	if err != nil {
+		t.Fatalf("runGitDiff unborn: %v", err)
+	}
+	if unbornDiff.FilesChanged != 1 || unbornDiff.LinesAdded != 2 || unbornDiff.LinesRemoved != 0 {
+		t.Fatalf("unborn diff stats = (%d,%d,%d), want (1,2,0)", unbornDiff.FilesChanged, unbornDiff.LinesAdded, unbornDiff.LinesRemoved)
+	}
+	if !strings.Contains(unbornDiff.Diff, "+line1") {
+		t.Fatalf("expected staged unborn file in diff, got %q", unbornDiff.Diff)
+	}
+
+	// 2. Commit initial file, then make one staged edit and one unstaged edit.
+	runGit("commit", "-m", "initial")
+	if err := os.WriteFile(filepath.Join(repo, "staged.txt"), []byte("staged-a\nstaged-b\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "staged.txt")
+	if err := os.WriteFile(filepath.Join(repo, "hello.txt"), []byte("line1\nline2-edited\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	bothDiff, err := runGitDiff(context.Background(), repo, execLocalLimited)
+	if err != nil {
+		t.Fatalf("runGitDiff committed: %v", err)
+	}
+	if bothDiff.FilesChanged != 2 || bothDiff.LinesAdded != 3 || bothDiff.LinesRemoved != 1 {
+		t.Fatalf("staged+unstaged diff stats = (%d,%d,%d), want (2,3,1)", bothDiff.FilesChanged, bothDiff.LinesAdded, bothDiff.LinesRemoved)
+	}
+	if !strings.Contains(bothDiff.Diff, "+staged-a") || !strings.Contains(bothDiff.Diff, "+line2-edited") {
+		t.Fatalf("expected both staged and unstaged changes in diff, got %q", bothDiff.Diff)
+	}
+}
+
+func TestManagerConcurrentLaunchRespectsSlotReservation(t *testing.T) {
+	gate := make(chan struct{})
+	var spawned atomic.Int32
+	var arrived atomic.Int32
+	allAllowedArrived := make(chan struct{})
+
+	spawner := &fakeSpawner{
+		factory: func(workspace, workdir string, argv []string) *fakeACPProcess {
+			n := spawned.Add(1)
+			return newFakeACPProcess(fakeServerOpts{
+				nativeID: fmt.Sprintf("nat-conc-%d", n),
+				initGate: gate,
+				onInitArrived: func() {
+					if arrived.Add(1) == 2 {
+						close(allAllowedArrived)
+					}
+				},
+			})
+		},
+	}
+
+	mgr, err := NewManager(ManagerOptions{
+		BaseDir:         t.TempDir(),
+		Spawner:         spawner,
+		MaxPerWorkspace: 2,
+		MaxGlobal:       3,
+		IdleTimeout:     -1,
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer mgr.CloseAll()
+
+	const callers = 5
+	errs := make(chan error, callers)
+	var wg sync.WaitGroup
+	for i := 0; i < callers; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			_, err := mgr.LaunchSession(context.Background(), "ws1", LaunchRequest{
+				Agent: "opencode",
+				Title: fmt.Sprintf("sess-%d", idx),
+			})
+			errs <- err
+		}(i)
+	}
+
+	// Wait until the 2 allowed handshakes are in-flight before releasing the gate.
+	select {
+	case <-allAllowedArrived:
+	case <-time.After(3 * time.Second):
+		close(gate)
+		t.Fatal("timed out waiting for 2 allowed launches to reach initialize")
+	}
+
+	// Verify only 2 processes were spawned while handshakes are still blocked!
+	if got := spawned.Load(); got != 2 {
+		close(gate)
+		t.Fatalf("expected at most 2 spawned children while handshakes in-flight, got %d", got)
+	}
+
+	close(gate)
+	wg.Wait()
+	close(errs)
+
+	var okCount, limitCount int
+	for err := range errs {
+		if err == nil {
+			okCount++
+		} else if errors.Is(err, ErrLimitReached) {
+			limitCount++
+		} else {
+			t.Fatalf("unexpected launch error: %v", err)
+		}
+	}
+	if okCount != 2 || limitCount != 3 {
+		t.Fatalf("got ok=%d limit=%d, want ok=2 limit=3", okCount, limitCount)
+	}
+	if got := spawned.Load(); got != 2 {
+		t.Fatalf("total spawned children = %d, want 2", got)
+	}
+}
+
+func TestManagerConcurrentSendPromptReattachSpawnsOnce(t *testing.T) {
+	var loadGate chan struct{}
+	var loadArrived chan struct{}
+	var spawnCount atomic.Int32
+
+	spawner := &fakeSpawner{
+		factory: func(workspace, workdir string, argv []string) *fakeACPProcess {
+			n := spawnCount.Add(1)
+			opts := fakeServerOpts{
+				nativeID:         "nat-reattach-1",
+				blockUntilCancel: n >= 2,
+			}
+			if n >= 2 && loadGate != nil {
+				opts.loadGate = loadGate
+				opts.onLoadArrived = func() {
+					select {
+					case loadArrived <- struct{}{}:
+					default:
+					}
+				}
+			}
+			return newFakeACPProcess(opts)
+		},
+	}
+
+	mgr, err := NewManager(ManagerOptions{
+		BaseDir:     t.TempDir(),
+		Spawner:     spawner,
+		IdleTimeout: -1,
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer mgr.CloseAll()
+
+	ctx := context.Background()
+	sess, err := mgr.LaunchSession(ctx, "demo", LaunchRequest{Agent: "opencode"})
+	if err != nil {
+		t.Fatalf("LaunchSession: %v", err)
+	}
+
+	// Simulate reaped idle process (client == nil).
+	mgr.CloseWorkspace("demo")
+	if spawnCount.Load() != 1 {
+		t.Fatalf("expected 1 initial spawn, got %d", spawnCount.Load())
+	}
+
+	loadGate = make(chan struct{})
+	loadArrived = make(chan struct{}, 4)
+
+	errCh := make(chan error, 2)
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			errCh <- mgr.SendPrompt(ctx, "demo", sess.ID, PromptRequest{Prompt: fmt.Sprintf("prompt-%d", idx)})
+		}(i)
+	}
+
+	select {
+	case <-loadArrived:
+	case <-time.After(3 * time.Second):
+		close(loadGate)
+		t.Fatal("timed out waiting for reattach session/load")
+	}
+
+	// Give the second goroutine a brief moment to contend on rt.attaching.
+	time.Sleep(30 * time.Millisecond)
+	close(loadGate)
+	wg.Wait()
+	close(errCh)
+
+	var okCount, conflictCount int
+	for err := range errCh {
+		if err == nil {
+			okCount++
+		} else if errors.Is(err, ErrConflict) {
+			conflictCount++
+		} else {
+			t.Fatalf("unexpected SendPrompt error: %v", err)
+		}
+	}
+	if okCount != 1 || conflictCount != 1 {
+		t.Fatalf("got ok=%d conflict=%d, want ok=1 conflict=1", okCount, conflictCount)
+	}
+	if got := spawnCount.Load(); got != 2 {
+		t.Fatalf("expected exactly 1 reattach spawn (2 total), got %d", got)
+	}
+}
+
+func TestManagerBroadcastFleetUnsubscribeNoPanic(t *testing.T) {
+	mgr, err := NewManager(ManagerOptions{
+		BaseDir:     t.TempDir(),
+		IdleTimeout: -1,
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer mgr.CloseAll()
+
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 100; j++ {
+				_, unsub := mgr.SubscribeFleet()
+				unsub()
+			}
+		}()
+	}
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			sum := SessionSummary{ID: "0123456789abcdef", Workspace: "demo"}
+			for j := 0; j < 200; j++ {
+				mgr.broadcastFleet("session.updated", &sum)
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+func TestManagerOverflowingSessionSubscriberClosedAndRemoved(t *testing.T) {
+	spawner := &fakeSpawner{
+		factory: func(workspace, workdir string, argv []string) *fakeACPProcess {
+			return newFakeACPProcess(fakeServerOpts{nativeID: "nat-overflow"})
+		},
+	}
+	mgr, err := NewManager(ManagerOptions{
+		BaseDir:     t.TempDir(),
+		Spawner:     spawner,
+		IdleTimeout: -1,
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer mgr.CloseAll()
+
+	sess, err := mgr.LaunchSession(context.Background(), "demo", LaunchRequest{Agent: "opencode"})
+	if err != nil {
+		t.Fatalf("LaunchSession: %v", err)
+	}
+
+	// Subscribe after current events; buffer capacity is 256. Do NOT drain yet.
+	evCh, unsub, err := mgr.SubscribeSession("demo", sess.ID, 100)
+	if err != nil {
+		t.Fatalf("SubscribeSession: %v", err)
+	}
+	defer unsub()
+
+	rt, err := mgr.lookupSession("demo", sess.ID)
+	if err != nil {
+		t.Fatalf("lookupSession: %v", err)
+	}
+
+	rt.mu.Lock()
+	for i := 0; i < 270; i++ {
+		mgr.emitEventLocked(rt, EventMessageDelta, "turn-0001", map[string]any{"text": "x"})
+	}
+	remainingSubs := len(rt.subs)
+	rt.mu.Unlock()
+
+	if remainingSubs != 0 {
+		t.Fatalf("expected overflowing subscriber to be removed, got %d subs", remainingSubs)
+	}
+
+	// Drain all buffered events and verify the channel is closed.
+	drained := 0
+	for range evCh {
+		drained++
+	}
+	if drained != 256 {
+		t.Fatalf("expected 256 buffered events before close, got %d", drained)
+	}
+}
+
+func TestManagerReloadRestoresCumulativeBaselines(t *testing.T) {
+	baseDir := t.TempDir()
+	spawner1 := &fakeSpawner{
+		factory: func(workspace, workdir string, argv []string) *fakeACPProcess {
+			return newFakeACPProcess(fakeServerOpts{
+				nativeID:     "nat-cum-reload",
+				cumInputSeq:  []int64{500},
+				cumOutputSeq: []int64{100},
+				cumCostSeq:   []float64{0.01},
+			})
+		},
+	}
+
+	mgr1, err := NewManager(ManagerOptions{BaseDir: baseDir, Spawner: spawner1, IdleTimeout: -1})
+	if err != nil {
+		t.Fatalf("NewManager 1: %v", err)
+	}
+	ctx := context.Background()
+	sess, err := mgr1.LaunchSession(ctx, "demo", LaunchRequest{Agent: "opencode", Prompt: "Turn 1"})
+	if err != nil {
+		t.Fatalf("LaunchSession: %v", err)
+	}
+	waitUntil(t, 3*time.Second, "turn 1 done", func() bool {
+		d, _ := mgr1.GetSession("demo", sess.ID, 0)
+		return d != nil && d.Status == StatusIdle && d.Metrics.Turns == 1
+	})
+	mgr1.CloseAll()
+
+	// Reload in a fresh manager; resumed ACP process emits cumulative 1200 input / 300 output / $0.03.
+	spawner2 := &fakeSpawner{
+		factory: func(workspace, workdir string, argv []string) *fakeACPProcess {
+			return newFakeACPProcess(fakeServerOpts{
+				nativeID:     "nat-cum-reload",
+				cumInputSeq:  []int64{1200},
+				cumOutputSeq: []int64{300},
+				cumCostSeq:   []float64{0.03},
+			})
+		},
+	}
+	mgr2, err := NewManager(ManagerOptions{BaseDir: baseDir, Spawner: spawner2, IdleTimeout: -1})
+	if err != nil {
+		t.Fatalf("NewManager 2: %v", err)
+	}
+	defer mgr2.CloseAll()
+
+	if err := mgr2.SendPrompt(ctx, "demo", sess.ID, PromptRequest{Prompt: "Turn 2"}); err != nil {
+		t.Fatalf("SendPrompt turn 2: %v", err)
+	}
+	waitUntil(t, 3*time.Second, "turn 2 done", func() bool {
+		d, _ := mgr2.GetSession("demo", sess.ID, 0)
+		return d != nil && d.Status == StatusIdle && d.Metrics.Turns == 2
+	})
+
+	d, err := mgr2.GetSession("demo", sess.ID, 0)
+	if err != nil {
+		t.Fatalf("GetSession: %v", err)
+	}
+	// Total must be 1200 input / 300 output (NOT 1700 / 400).
+	if d.Metrics.InputTokens != 1200 || d.Metrics.OutputTokens != 300 {
+		t.Fatalf("expected cumulative total (1200, 300) after reload, got (%d, %d)", d.Metrics.InputTokens, d.Metrics.OutputTokens)
+	}
+}
+
+func TestManagerSuppressReplayOnReattachAndAllowInitialImport(t *testing.T) {
+	baseDir := t.TempDir()
+	spawner := &fakeSpawner{
+		factory: func(workspace, workdir string, argv []string) *fakeACPProcess {
+			return newFakeACPProcess(fakeServerOpts{
+				nativeID:            "nat-replay-hist",
+				replayHistoryOnLoad: true,
+			})
+		},
+	}
+	mgr, err := NewManager(ManagerOptions{BaseDir: baseDir, Spawner: spawner, IdleTimeout: -1})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer mgr.CloseAll()
+
+	ctx := context.Background()
+	// 1. Initial CLI history import (rt.seq == 0): replay events SHOULD be imported.
+	imported, err := mgr.LaunchSession(ctx, "demo", LaunchRequest{
+		Agent:          "opencode",
+		ResumeNativeID: "nat-replay-hist",
+	})
+	if err != nil {
+		t.Fatalf("LaunchSession import: %v", err)
+	}
+	var importedReplayCount int
+	for _, ev := range imported.Events {
+		if ev.Type == EventMessageDelta || ev.Type == EventMessageComplete || ev.Type == EventToolStart || ev.Type == EventToolDone {
+			importedReplayCount++
+		}
+	}
+	if importedReplayCount != 5 {
+		t.Fatalf("expected 5 imported replay events on initial load (seq==0), got %d: %+v", importedReplayCount, imported.Events)
+	}
+
+	// 2. Reattach to the existing session (rt.seq > 0): replay events MUST be suppressed!
+	mgr.CloseWorkspace("demo")
+	if err := mgr.SendPrompt(ctx, "demo", imported.ID, PromptRequest{Prompt: "New turn after reattach"}); err != nil {
+		t.Fatalf("SendPrompt reattach: %v", err)
+	}
+	waitUntil(t, 3*time.Second, "turn done after reattach", func() bool {
+		d, _ := mgr.GetSession("demo", imported.ID, 0)
+		return d != nil && d.Status == StatusIdle && d.Metrics.Turns == 1
+	})
+
+	after, err := mgr.GetSession("demo", imported.ID, 0)
+	if err != nil {
+		t.Fatalf("GetSession after reattach: %v", err)
+	}
+	var replayedToolStarts, replayedAssistant int
+	for _, ev := range after.Events {
+		if ev.Type == EventToolStart && ev.Data["toolCallId"] == "tc-replay-1" {
+			replayedToolStarts++
+		}
+		if ev.Type == EventMessageDelta && ev.Data["text"] == "Replayed assistant reply" {
+			replayedAssistant++
+		}
+	}
+	if replayedToolStarts != 1 || replayedAssistant != 1 {
+		t.Fatalf("duplicate replay events recorded on reattach: toolStarts=%d assistant=%d", replayedToolStarts, replayedAssistant)
+	}
+}
+
+func TestManagerReplayUsageEstablishesBaselinesWithoutFakeReplayTurnOrOverwrite(t *testing.T) {
+	baseDir := t.TempDir()
+	ctx := context.Background()
+
+	// Case A: Initial import with replay usage (no turnId) establishes baseCum* without creating a "replay" turn.
+	spawnerA := &fakeSpawner{
+		factory: func(workspace, workdir string, argv []string) *fakeACPProcess {
+			return newFakeACPProcess(fakeServerOpts{
+				nativeID:       "nat-replay-usage-a",
+				replayOnLoad:   true,
+				replayNoTurnID: true,
+				cumInputSeq:    []int64{1200},
+				cumOutputSeq:   []int64{320},
+				cumCostSeq:     []float64{0.03},
+			})
+		},
+	}
+	mgrA, err := NewManager(ManagerOptions{BaseDir: baseDir, Spawner: spawnerA, IdleTimeout: -1})
+	if err != nil {
+		t.Fatalf("NewManager A: %v", err)
+	}
+	defer mgrA.CloseAll()
+
+	sessA, err := mgrA.LaunchSession(ctx, "demo", LaunchRequest{
+		Agent:          "opencode",
+		ResumeNativeID: "nat-replay-usage-a",
+	})
+	if err != nil {
+		t.Fatalf("LaunchSession A: %v", err)
+	}
+	if sessA.Metrics.Turns != 0 {
+		t.Fatalf("expected 0 recorded turns after replay usage (no fake 'replay' turn), got %d", sessA.Metrics.Turns)
+	}
+	if sessA.Metrics.ContextUsed != 1200 || sessA.Metrics.ContextLimit != 128000 {
+		t.Fatalf("expected context window updated from replay (1200/128000), got %d/%d", sessA.Metrics.ContextUsed, sessA.Metrics.ContextLimit)
+	}
+	turnsA, _ := mgrA.store.SessionTurnMetrics(sessA.ID)
+	if len(turnsA) != 0 {
+		t.Fatalf("expected no persisted turns after replay, got %+v", turnsA)
+	}
+
+	// Next live turn reports cumulative 1200/320; baseline 500/120 from replay yields delta 700/200!
+	if err := mgrA.SendPrompt(ctx, "demo", sessA.ID, PromptRequest{Prompt: "Continue"}); err != nil {
+		t.Fatalf("SendPrompt A: %v", err)
+	}
+	waitUntil(t, 3*time.Second, "turn 1 A idle", func() bool {
+		d, _ := mgrA.GetSession("demo", sessA.ID, 0)
+		return d != nil && d.Status == StatusIdle && d.Metrics.Turns == 1
+	})
+	dA, _ := mgrA.GetSession("demo", sessA.ID, 0)
+	if dA.Metrics.InputTokens != 700 || dA.Metrics.OutputTokens != 200 {
+		t.Fatalf("expected replay baseline subtraction (700, 200), got (%d, %d)", dA.Metrics.InputTokens, dA.Metrics.OutputTokens)
+	}
+
+	// Case B: Existing turn-0001 with DurationMS & ToolCalls must NOT be overwritten by replay usage.
+	origTS := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	rtA, _ := mgrA.lookupSession("demo", sessA.ID)
+	rtA.mu.Lock()
+	origTurn := rtA.turnsByID["turn-0001"]
+	origTurn.DurationMS = 4321
+	origTurn.ToolCalls = 7
+	origTurn.Timestamp = origTS
+	rtA.turnsByID["turn-0001"] = origTurn
+	_ = mgrA.store.RecordTurnMetrics(origTurn)
+	rtA.mu.Unlock()
+
+	mgrA.CloseWorkspace("demo")
+	// Reattach with replayOnLoad (replays turnId="turn-0001" with DurationMS=0, ToolCalls=0).
+	spawnerA.mu.Lock()
+	spawnerA.factory = func(workspace, workdir string, argv []string) *fakeACPProcess {
+		return newFakeACPProcess(fakeServerOpts{
+			nativeID:     "nat-replay-usage-a",
+			replayOnLoad: true,
+			cumInputSeq:  []int64{1500},
+			cumOutputSeq: []int64{400},
+			cumCostSeq:   []float64{0.04},
+		})
+	}
+	spawnerA.mu.Unlock()
+
+	if err := mgrA.SendPrompt(ctx, "demo", sessA.ID, PromptRequest{Prompt: "Turn 2"}); err != nil {
+		t.Fatalf("SendPrompt B: %v", err)
+	}
+	waitUntil(t, 3*time.Second, "turn 2 idle", func() bool {
+		d, _ := mgrA.GetSession("demo", sessA.ID, 0)
+		return d != nil && d.Status == StatusIdle && d.Metrics.Turns == 2
+	})
+
+	turnsAfter, err := mgrA.store.SessionTurnMetrics(sessA.ID)
+	if err != nil {
+		t.Fatalf("SessionTurnMetrics: %v", err)
+	}
+	var foundTurn1 *TurnMetrics
+	for i := range turnsAfter {
+		if turnsAfter[i].TurnID == "replay" {
+			t.Fatalf("unexpected fake 'replay' turn persisted: %+v", turnsAfter[i])
+		}
+		if turnsAfter[i].TurnID == "turn-0001" {
+			foundTurn1 = &turnsAfter[i]
+		}
+	}
+	if foundTurn1 == nil {
+		t.Fatal("turn-0001 missing")
+	}
+	if foundTurn1.DurationMS != 4321 || foundTurn1.ToolCalls != 7 || !foundTurn1.Timestamp.Equal(origTS) {
+		t.Fatalf("replay overwrote existing turn-0001 metadata: %+v", *foundTurn1)
+	}
+}
+
+func TestManagerCloseWorkspaceClearsPendingAndResetsToIdle(t *testing.T) {
+	baseDir := t.TempDir()
+	var nSpawn atomic.Int32
+	spawner := &fakeSpawner{
+		factory: func(workspace, workdir string, argv []string) *fakeACPProcess {
+			if nSpawn.Add(1) == 1 {
+				return newFakeACPProcess(fakeServerOpts{
+					nativeID:    "nat-perm-stop",
+					requirePerm: true,
+				})
+			}
+			return newFakeACPProcess(fakeServerOpts{
+				nativeID:         "nat-work-stop",
+				blockUntilCancel: true,
+			})
+		},
+	}
+
+	mgr, err := NewManager(ManagerOptions{BaseDir: baseDir, Spawner: spawner, IdleTimeout: -1})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer mgr.CloseAll()
+
+	fleetCh, unsubFleet := mgr.SubscribeFleet()
+	defer unsubFleet()
+
+	ctx := context.Background()
+	sPerm, err := mgr.LaunchSession(ctx, "demo", LaunchRequest{Agent: "opencode", Prompt: "Needs approval"})
+	if err != nil {
+		t.Fatalf("LaunchSession perm: %v", err)
+	}
+	sWork, err := mgr.LaunchSession(ctx, "demo", LaunchRequest{Agent: "copilot", Prompt: "Working task"})
+	if err != nil {
+		t.Fatalf("LaunchSession work: %v", err)
+	}
+
+	waitUntil(t, 3*time.Second, "sPerm waiting_approval", func() bool {
+		d, _ := mgr.GetSession("demo", sPerm.ID, 0)
+		return d != nil && d.Status == StatusWaitingApproval && d.PendingApprovals == 1 && len(d.PendingPermissions) == 1
+	})
+	waitUntil(t, 3*time.Second, "sWork working", func() bool {
+		d, _ := mgr.GetSession("demo", sWork.ID, 0)
+		return d != nil && d.Status == StatusWorking
+	})
+
+	// Drain prior fleet events before stopping workspace.
+	for draining := true; draining; {
+		select {
+		case <-fleetCh:
+		default:
+			draining = false
+		}
+	}
+
+	mgr.CloseWorkspace("demo")
+
+	dPerm, err := mgr.GetSession("demo", sPerm.ID, 0)
+	if err != nil {
+		t.Fatalf("GetSession sPerm: %v", err)
+	}
+	if dPerm.Status != StatusIdle || dPerm.PendingApprovals != 0 || len(dPerm.PendingPermissions) != 0 {
+		t.Fatalf("expected sPerm idle with 0 pending perms, got status=%s pending=%d list=%d", dPerm.Status, dPerm.PendingApprovals, len(dPerm.PendingPermissions))
+	}
+
+	dWork, err := mgr.GetSession("demo", sWork.ID, 0)
+	if err != nil {
+		t.Fatalf("GetSession sWork: %v", err)
+	}
+	if dWork.Status != StatusIdle {
+		t.Fatalf("expected sWork idle after CloseWorkspace, got status=%s", dWork.Status)
+	}
+
+	// Verify fleet received session.updated transitions to idle and pendingAttentionCount dropped to 0.
+	seenIdle := map[string]bool{}
+	var lastAttn int = -1
+	for draining := true; draining; {
+		select {
+		case fe := <-fleetCh:
+			if fe.Type == "session.updated" && fe.Session != nil && fe.Session.Status == StatusIdle {
+				seenIdle[fe.SessionID] = true
+				lastAttn = fe.PendingAttentionCount
+			}
+		default:
+			draining = false
+		}
+	}
+	if !seenIdle[sPerm.ID] || !seenIdle[sWork.ID] {
+		t.Fatalf("expected fleet session.updated idle events for both sessions, got %+v", seenIdle)
+	}
+	if lastAttn != 0 {
+		t.Fatalf("expected final PendingAttentionCount=0, got %d", lastAttn)
+	}
+
+	// Verify persisted state on disk reflects idle & 0 pending approvals.
+	persisted, err := mgr.store.LoadWorkspaceSessions("demo")
+	if err != nil {
+		t.Fatalf("LoadWorkspaceSessions: %v", err)
+	}
+	for _, p := range persisted {
+		if p.Status != StatusIdle || p.PendingApprovals != 0 || p.PendingElicitations != 0 {
+			t.Fatalf("persisted session %s not reset to idle: %+v", p.ID, p)
 		}
 	}
 }

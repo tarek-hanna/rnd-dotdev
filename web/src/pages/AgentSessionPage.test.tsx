@@ -1,0 +1,270 @@
+import { describe, expect, it } from "vitest";
+import type { AgentSessionDetail, AgentSessionMetrics, NormalizedAgentEvent } from "../api/types";
+import { applyStreamEvent, computeMetricsBaseline } from "./AgentSessionPage";
+
+function makeMetrics(overrides: Partial<AgentSessionMetrics> = {}): AgentSessionMetrics {
+  return {
+    turns: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    cachedReadTokens: 0,
+    reasoningTokens: 0,
+    contextUsed: 0,
+    contextLimit: 0,
+    costUsd: 0,
+    costReported: false,
+    durationMs: 0,
+    toolCalls: 0,
+    toolErrors: 0,
+    ...overrides,
+  };
+}
+
+function makeDetail(overrides: Partial<AgentSessionDetail> = {}): AgentSessionDetail {
+  return {
+    id: "sess-1",
+    workspace: "api-service",
+    agent: "opencode",
+    title: "Test session",
+    workdir: "/workspace/projects/api-service",
+    status: "working",
+    supportsSteering: true,
+    pendingApprovals: 0,
+    pendingPermissions: [],
+    pendingElicitations: [],
+    configOptions: [],
+    events: [],
+    metrics: makeMetrics(),
+    createdAt: "2027-01-01T10:00:00Z",
+    updatedAt: "2027-01-01T10:00:00Z",
+    ...overrides,
+  };
+}
+
+function makeMetricsEvent(
+  seq: number,
+  turnId: string,
+  data: Record<string, unknown>,
+): NormalizedAgentEvent {
+  return {
+    seq,
+    type: "metrics.turn",
+    timestamp: `2027-01-01T10:00:${String(seq).padStart(2, "0")}Z`,
+    turnId,
+    data: {
+      turnId,
+      ...data,
+    },
+  };
+}
+
+describe("AgentSessionPage live metrics.turn aggregation", () => {
+  it("upserts snapshots per turnId and sums distinct cumulative turns instead of taking max or double-counting turns", () => {
+    const initial = makeDetail();
+    const baseline = computeMetricsBaseline(initial.metrics, initial.events);
+
+    const events: NormalizedAgentEvent[] = [
+      // Turn 1: mid-turn usage update, then finalization snapshot (500 input tokens)
+      makeMetricsEvent(1, "turn-0001", {
+        usageMode: "cumulative",
+        inputTokens: 300,
+        outputTokens: 60,
+        cachedReadTokens: 100,
+        reasoningTokens: 20,
+        contextUsed: 360,
+        contextLimit: 200000,
+        costUsd: 0.01,
+        costReported: true,
+        durationMs: 0,
+        toolCalls: 1,
+        toolErrors: 0,
+      }),
+      makeMetricsEvent(2, "turn-0001", {
+        usageMode: "cumulative",
+        inputTokens: 500,
+        outputTokens: 140,
+        cachedReadTokens: 150,
+        reasoningTokens: 35,
+        contextUsed: 640,
+        contextLimit: 200000,
+        costUsd: 0.02,
+        costReported: true,
+        durationMs: 1200,
+        toolCalls: 2,
+        toolErrors: 0,
+      }),
+      // Turn 2: mid-turn usage update, then finalization snapshot (700 input tokens)
+      makeMetricsEvent(3, "turn-0002", {
+        usageMode: "cumulative",
+        inputTokens: 420,
+        outputTokens: 90,
+        cachedReadTokens: 200,
+        reasoningTokens: 10,
+        contextUsed: 1150,
+        contextLimit: 200000,
+        costUsd: 0.015,
+        costReported: true,
+        durationMs: 0,
+        toolCalls: 1,
+        toolErrors: 0,
+      }),
+      makeMetricsEvent(4, "turn-0002", {
+        usageMode: "cumulative",
+        inputTokens: 700,
+        outputTokens: 210,
+        cachedReadTokens: 300,
+        reasoningTokens: 50,
+        contextUsed: 1550,
+        contextLimit: 200000,
+        costUsd: 0.03,
+        costReported: true,
+        durationMs: 2300,
+        toolCalls: 3,
+        toolErrors: 1,
+      }),
+    ];
+
+    const finalDetail = events.reduce(
+      (state, evt) => applyStreamEvent(state, evt, baseline),
+      initial,
+    );
+
+    expect(finalDetail.metrics.turns).toBe(2);
+    expect(finalDetail.metrics.inputTokens).toBe(1200);
+    expect(finalDetail.metrics.outputTokens).toBe(350);
+    expect(finalDetail.metrics.cachedReadTokens).toBe(450);
+    expect(finalDetail.metrics.reasoningTokens).toBe(85);
+    expect(finalDetail.metrics.contextUsed).toBe(1550);
+    expect(finalDetail.metrics.contextLimit).toBe(200000);
+    expect(finalDetail.metrics.costUsd).toBeCloseTo(0.05, 6);
+    expect(finalDetail.metrics.costReported).toBe(true);
+    expect(finalDetail.metrics.durationMs).toBe(3500);
+    expect(finalDetail.metrics.toolCalls).toBe(5);
+    expect(finalDetail.metrics.toolErrors).toBe(1);
+  });
+
+  it("does not double-count delta-mode multi-snapshot updates for the same turn", () => {
+    const initial = makeDetail();
+
+    const snap1 = makeMetricsEvent(1, "turn-0001", {
+      usageMode: "delta",
+      inputTokens: 450,
+      outputTokens: 100,
+      cachedReadTokens: 200,
+      reasoningTokens: 40,
+      contextUsed: 550,
+      contextLimit: 128000,
+      costUsd: 0,
+      costReported: false,
+      durationMs: 0,
+      toolCalls: 1,
+      toolErrors: 0,
+    });
+    const snap2 = makeMetricsEvent(2, "turn-0001", {
+      usageMode: "delta",
+      inputTokens: 600,
+      outputTokens: 180,
+      cachedReadTokens: 250,
+      reasoningTokens: 75,
+      contextUsed: 780,
+      contextLimit: 128000,
+      costUsd: 0,
+      costReported: false,
+      durationMs: 1850,
+      toolCalls: 2,
+      toolErrors: 1,
+    });
+
+    const after1 = applyStreamEvent(initial, snap1);
+    const after2 = applyStreamEvent(after1, snap2);
+    // Replaying an already-seen sequence number is also idempotent.
+    const afterDup = applyStreamEvent(after2, snap2);
+
+    expect(afterDup.metrics).toMatchObject({
+      turns: 1,
+      inputTokens: 600,
+      outputTokens: 180,
+      cachedReadTokens: 250,
+      reasoningTokens: 75,
+      contextUsed: 780,
+      contextLimit: 128000,
+      costUsd: 0,
+      costReported: false,
+      durationMs: 1850,
+      toolCalls: 2,
+      toolErrors: 1,
+    });
+  });
+
+  it("preserves baseline turns already reflected in initial session detail without matching events", () => {
+    const initial = makeDetail({
+      events: [],
+      metrics: makeMetrics({
+        turns: 1,
+        inputTokens: 500,
+        outputTokens: 120,
+        cachedReadTokens: 100,
+        reasoningTokens: 15,
+        contextUsed: 620,
+        contextLimit: 200000,
+        costUsd: 0.02,
+        costReported: true,
+        durationMs: 1000,
+        toolCalls: 2,
+        toolErrors: 0,
+        toolCounts: { read: 2 },
+      }),
+    });
+    const baseline = computeMetricsBaseline(initial.metrics, initial.events);
+
+    const turn2Snap1 = makeMetricsEvent(10, "turn-0002", {
+      usageMode: "cumulative",
+      inputTokens: 700,
+      outputTokens: 150,
+      cachedReadTokens: 50,
+      reasoningTokens: 25,
+      contextUsed: 1470,
+      contextLimit: 200000,
+      costUsd: 0.03,
+      costReported: true,
+      durationMs: 0,
+      toolCalls: 1,
+      toolErrors: 0,
+    });
+    const turn2Snap2 = makeMetricsEvent(11, "turn-0002", {
+      usageMode: "cumulative",
+      inputTokens: 700,
+      outputTokens: 200,
+      cachedReadTokens: 80,
+      reasoningTokens: 30,
+      contextUsed: 0,
+      contextLimit: 0,
+      costUsd: 0.04,
+      costReported: true,
+      durationMs: 1600,
+      toolCalls: 3,
+      toolErrors: 1,
+    });
+
+    const after1 = applyStreamEvent(initial, turn2Snap1, baseline);
+    const after2 = applyStreamEvent(after1, turn2Snap2, baseline);
+
+    expect(after2.metrics.turns).toBe(2);
+    expect(after2.metrics.inputTokens).toBe(1200);
+    expect(after2.metrics.outputTokens).toBe(320);
+    expect(after2.metrics.cachedReadTokens).toBe(180);
+    expect(after2.metrics.reasoningTokens).toBe(45);
+    expect(after2.metrics.contextUsed).toBe(1470);
+    expect(after2.metrics.contextLimit).toBe(200000);
+    expect(after2.metrics.costUsd).toBeCloseTo(0.06, 6);
+    expect(after2.metrics.costReported).toBe(true);
+    expect(after2.metrics.durationMs).toBe(2600);
+    expect(after2.metrics.toolCalls).toBe(5);
+    expect(after2.metrics.toolErrors).toBe(1);
+    expect(after2.metrics.toolCounts).toEqual({ read: 2 });
+
+    // Also verify standalone applyStreamEvent without explicit baseline produces identical totals.
+    const standalone = applyStreamEvent(applyStreamEvent(initial, turn2Snap1), turn2Snap2);
+    expect(standalone.metrics).toEqual(after2.metrics);
+  });
+});
