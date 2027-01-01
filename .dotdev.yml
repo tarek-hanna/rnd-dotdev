@@ -6,12 +6,13 @@ name: rnd-dotdev
 
 # System packages installed at image build time (USER root -> apt-get -> USER agent).
 # Leave empty to use the base image directly with no local Docker build.
-packages: []
-  # - build-essential
-  # - libsqlite3-dev
+packages:
+  - build-essential
+  - golang-go
+  - just
 
 network:
-  allow_registries: false
+  allow_registries: true
   # Extra outbound HTTPS (443) hosts merged with the global baseline.
   allow_hosts: []
     # - api.nuget.org
@@ -19,7 +20,8 @@ network:
   # Defaults: /usr/bin/curl, /usr/bin/git, /usr/bin/gh,
   #           /home/agent/.opencode/bin/opencode, /home/agent/.local/bin/agy,
   #           /home/agent/.local/bin/copilot
-  binaries: []
+  binaries:
+    - /usr/bin/go
     # - /home/agent/.local/share/fnm/node-versions/current/installation/bin/node
     # - /home/agent/.local/share/fnm/node-versions/current/installation/bin/npm
     # - /home/agent/.bun/bin/bun
