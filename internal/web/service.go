@@ -120,19 +120,46 @@ func detectHostEditors() bool {
 	return false
 }
 
+// sandboxLifecycleHooker is optionally implemented by Service instances (such as
+// DefaultService) so the HTTP server can close live workspace agent sessions
+// only after preflight checks succeed and immediately before the sandbox is
+// stopped, deleted, or recreated.
+type sandboxLifecycleHooker interface {
+	SetBeforeSandboxReplace(fn func(workspace string))
+}
+
 // DefaultService implements Service by delegating to internal/openshell,
 // internal/config, internal/state, internal/dockerfile, and internal/lockfile.
 type DefaultService struct {
-	mu       sync.Mutex
-	policyMu sync.Mutex
-	wsOpsMu  sync.Mutex
-	wsOps    map[string]struct{}
+	mu                   sync.Mutex
+	policyMu             sync.Mutex
+	wsOpsMu              sync.Mutex
+	wsOps                map[string]struct{}
+	beforeSandboxReplace func(workspace string)
 }
 
 // NewDefaultService constructs a DefaultService backed by the local host state.
 func NewDefaultService() *DefaultService {
 	return &DefaultService{
 		wsOps: make(map[string]struct{}),
+	}
+}
+
+// SetBeforeSandboxReplace registers a callback invoked immediately before a
+// workspace sandbox is stopped, deleted, or recreated, after preflight checks
+// succeed.
+func (s *DefaultService) SetBeforeSandboxReplace(fn func(workspace string)) {
+	s.mu.Lock()
+	s.beforeSandboxReplace = fn
+	s.mu.Unlock()
+}
+
+func (s *DefaultService) notifyBeforeSandboxReplace(workspace string) {
+	s.mu.Lock()
+	fn := s.beforeSandboxReplace
+	s.mu.Unlock()
+	if fn != nil {
+		fn(workspace)
 	}
 }
 
@@ -465,6 +492,7 @@ func (s *DefaultService) StopWorkspace(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
+	s.notifyBeforeSandboxReplace(ws.name)
 	if err := ws.client.StopSandbox(ctx); err != nil {
 		return err
 	}
@@ -517,6 +545,7 @@ func (s *DefaultService) StopAllWorkspaces(ctx context.Context) (*StopAllResult,
 				res.Skipped = append(res.Skipped, e.Name)
 				return
 			}
+			s.notifyBeforeSandboxReplace(e.Name)
 			if stopErr := client.StopSandbox(ctx); stopErr != nil {
 				res.Errors = append(res.Errors, fmt.Sprintf("stop %s: %v", e.Name, stopErr))
 				return
@@ -555,6 +584,7 @@ func (s *DefaultService) RestartWorkspace(ctx context.Context, name string) erro
 	if err != nil {
 		return err
 	}
+	s.notifyBeforeSandboxReplace(ws.name)
 	if err := ws.client.StopSandbox(ctx); err != nil {
 		lower := strings.ToLower(err.Error())
 		if !strings.Contains(lower, "stopped") && !strings.Contains(lower, "not found") && !strings.Contains(lower, "does not exist") {
@@ -610,6 +640,7 @@ func (s *DefaultService) RebuildWorkspace(ctx context.Context, name string, logO
 	if err != nil {
 		return fmt.Errorf("inspect sandbox %q: %w", ws.wsCfg.SandboxName, err)
 	}
+	s.notifyBeforeSandboxReplace(ws.name)
 	if st.Exists {
 		fmt.Fprintf(logOut, "Recreating sandbox %s (preserving persistent volumes)...\n", ws.wsCfg.SandboxName)
 		if err := ws.client.DeleteSandbox(ctx, false); err != nil {

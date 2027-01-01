@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -314,6 +315,90 @@ func (c *Client) ExecCapture(ctx context.Context, workdir string, args ...string
 	cmd := exec.CommandContext(ctx, bin, cmdArgs...)
 	out, err := cmd.CombinedOutput()
 	return strings.TrimSpace(string(out)), err
+}
+
+type limitedCaptureWriter struct {
+	mu        sync.Mutex
+	buf       bytes.Buffer
+	maxBytes  int
+	truncated bool
+	onLimit   func()
+}
+
+func (w *limitedCaptureWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	if w.truncated {
+		w.mu.Unlock()
+		return len(p), nil
+	}
+	remaining := w.maxBytes - w.buf.Len()
+	if len(p) <= remaining {
+		_, _ = w.buf.Write(p)
+		w.mu.Unlock()
+		return len(p), nil
+	}
+	if remaining > 0 {
+		_, _ = w.buf.Write(p[:remaining])
+	}
+	w.truncated = true
+	onLimit := w.onLimit
+	w.onLimit = nil
+	w.mu.Unlock()
+	if onLimit != nil {
+		onLimit()
+	}
+	return len(p), nil
+}
+
+func (w *limitedCaptureWriter) result() (string, bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.buf.String(), w.truncated
+}
+
+func execCommandCaptureLimited(ctx context.Context, maxBytes int, bin string, args ...string) (string, bool, error) {
+	if maxBytes <= 0 {
+		return "", false, fmt.Errorf("maxBytes must be positive")
+	}
+	cmdCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	lw := &limitedCaptureWriter{
+		maxBytes: maxBytes,
+		onLimit:  cancel,
+	}
+
+	// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
+	cmd := exec.CommandContext(cmdCtx, bin, args...)
+	cmd.Stdout = lw
+	cmd.Stderr = lw
+	cmd.WaitDelay = 2 * time.Second
+
+	err := cmd.Run()
+	out, truncated := lw.result()
+	if truncated && err != nil && ctx.Err() == nil && cmdCtx.Err() != nil {
+		return strings.TrimSpace(out), true, nil
+	}
+	return strings.TrimSpace(out), truncated, err
+}
+
+// ExecCaptureLimited runs a non-interactive command inside the OpenShell sandbox and
+// captures at most maxBytes of combined output, terminating the child cleanly if output
+// exceeds the limit.
+func (c *Client) ExecCaptureLimited(ctx context.Context, workdir string, maxBytes int, args ...string) (string, bool, error) {
+	if len(args) == 0 {
+		return "", false, fmt.Errorf("exec command cannot be empty")
+	}
+	bin, err := LookPath()
+	if err != nil {
+		return "", false, err
+	}
+	if workdir == "" {
+		workdir = DefaultWorkspaceDir
+	}
+	cmdArgs := []string{"sandbox", "exec", "--name", c.cfg.SandboxName, "--workdir", workdir, "--no-tty", "--"}
+	cmdArgs = append(cmdArgs, args...)
+	return execCommandCaptureLimited(ctx, maxBytes, bin, cmdArgs...)
 }
 
 // TailscaleServeStop removes the `tailscale serve` mapping for httpsPort.

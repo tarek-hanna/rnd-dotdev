@@ -4,10 +4,13 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -15,6 +18,8 @@ import (
 	"time"
 
 	"dotdev/internal/agent"
+	"dotdev/internal/openshell"
+	"dotdev/internal/state"
 )
 
 type webFakeACPProcess struct {
@@ -48,6 +53,7 @@ type webFakeACPOpts struct {
 	blockUntilCancel bool
 	listSessions     []map[string]any
 	listErrMsg       string
+	onKill           func()
 }
 
 func newWebFakeACPProcess(opts webFakeACPOpts) *webFakeACPProcess {
@@ -87,6 +93,9 @@ func (p *webFakeACPProcess) Kill() error {
 		p.mu.Lock()
 		p.killed = true
 		p.mu.Unlock()
+		if p.opts.onKill != nil {
+			p.opts.onKill()
+		}
 		_ = p.c2sW.Close()
 		_ = p.c2sR.Close()
 		_ = p.s2cW.Close()
@@ -1342,6 +1351,223 @@ func TestWorkspaceLifecycleActionsCloseAgentSubprocesses(t *testing.T) {
 	srv.Close()
 	if !spawner.processesFor("alpha")[2].wasKilled() {
 		t.Fatal("expected srv.Close() to terminate remaining ACP processes")
+	}
+}
+
+func TestRebuildWorkspaceClosesAgentsOnlyAfterPreflight(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+
+	binDir := t.TempDir()
+	eventLogPath := filepath.Join(t.TempDir(), "events.log")
+	failBuildFlag := filepath.Join(t.TempDir(), "fail-build")
+	failLintFlag := filepath.Join(t.TempDir(), "fail-lint")
+
+	appendEvent := func(ev string) {
+		f, err := os.OpenFile(eventLogPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+		if err != nil {
+			return
+		}
+		_, _ = fmt.Fprintln(f, ev)
+		_ = f.Close()
+	}
+
+	fakeDocker := filepath.Join(binDir, "docker")
+	dockerScript := `#!/bin/sh
+if [ "$1" = "image" ] && [ "$2" = "inspect" ]; then
+  exit 0
+fi
+if [ "$1" = "build" ]; then
+  echo "docker-build" >> "` + eventLogPath + `"
+  if [ -f "` + failBuildFlag + `" ]; then
+    echo "simulated image build failure" >&2
+    exit 1
+  fi
+  exit 0
+fi
+exit 0
+`
+	if err := os.WriteFile(fakeDocker, []byte(dockerScript), 0o755); err != nil {
+		t.Fatalf("write fake docker: %v", err)
+	}
+
+	fakeOpenshell := filepath.Join(binDir, "openshell")
+	openshellScript := `#!/bin/sh
+if [ "$1" = "status" ]; then
+  echo "connected"
+  exit 0
+fi
+if [ "$1" = "policy" ] && [ "$2" = "lint" ]; then
+  echo "policy-lint" >> "` + eventLogPath + `"
+  if [ -f "` + failLintFlag + `" ]; then
+    echo "simulated policy lint failure" >&2
+    exit 1
+  fi
+  exit 0
+fi
+if [ "$1" = "sandbox" ] && [ "$2" = "get" ]; then
+  echo "sandbox-get" >> "` + eventLogPath + `"
+  echo "Name: $3"
+  echo "Status: running"
+  exit 0
+fi
+if [ "$1" = "sandbox" ] && [ "$2" = "delete" ]; then
+  echo "sandbox-delete" >> "` + eventLogPath + `"
+  exit 0
+fi
+if [ "$1" = "sandbox" ] && [ "$2" = "create" ]; then
+  echo "sandbox-create" >> "` + eventLogPath + `"
+  exit 0
+fi
+exit 0
+`
+	if err := os.WriteFile(fakeOpenshell, []byte(openshellScript), 0o755); err != nil {
+		t.Fatalf("write fake openshell: %v", err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	// Seed global config and workspace state entry.
+	globCfg := openshell.DefaultConfig()
+	if err := globCfg.Save(); err != nil {
+		t.Fatalf("globCfg.Save: %v", err)
+	}
+	wsDir := filepath.Join(tmpHome, "proj-demo")
+	if err := os.MkdirAll(wsDir, 0o755); err != nil {
+		t.Fatalf("mkdir wsDir: %v", err)
+	}
+	reg, err := state.Load()
+	if err != nil {
+		t.Fatalf("state.Load: %v", err)
+	}
+	if err := reg.Upsert(state.Entry{
+		Name:   "demo",
+		Path:   wsDir,
+		Status: state.StatusRunning,
+		Image:  "dotdev/demo:latest",
+	}); err != nil {
+		t.Fatalf("reg.Upsert: %v", err)
+	}
+	if err := reg.Save(); err != nil {
+		t.Fatalf("reg.Save: %v", err)
+	}
+
+	var eventMu sync.Mutex
+	spawner := newWebFakeSpawner(func(_ string, _ []string) webFakeACPOpts {
+		return webFakeACPOpts{
+			onKill: func() {
+				eventMu.Lock()
+				appendEvent("agent-killed")
+				eventMu.Unlock()
+			},
+		}
+	})
+	srv, _, cookie := newAgentTestServer(t, spawner, nil, func(o *Options) {
+		o.Service = NewDefaultService()
+	})
+	csrf := map[string]string{"X-Dotdev-CSRF": "1"}
+
+	// Launch a running agent session in workspace "demo".
+	rec := doReq(srv, http.MethodPost, "/api/workspaces/demo/agents/sessions",
+		`{"agent":"opencode"}`, cookie, csrf)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("launch agent = %d body=%s", rec.Code, rec.Body.String())
+	}
+	proc := spawner.processesFor("demo")[0]
+
+	// 1. Invalid .dotdev.yml must fail preflight without closing running agents.
+	if err := os.WriteFile(filepath.Join(wsDir, ".dotdev.yml"), []byte(":\n\tinvalid: [yaml"), 0o644); err != nil {
+		t.Fatalf("write invalid .dotdev.yml: %v", err)
+	}
+	rec = doReq(srv, http.MethodPost, "/api/workspaces/demo/rebuild", "", cookie, csrf)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("rebuild with invalid .dotdev.yml = %d, want 400 body=%s", rec.Code, rec.Body.String())
+	}
+	if proc.wasKilled() {
+		t.Fatal("invalid .dotdev.yml must NOT close running agent sessions")
+	}
+
+	// Write a valid .dotdev.yml with a package so docker build runs during rebuild.
+	validYML := "name: demo\npackages:\n  - jq\n"
+	if err := os.WriteFile(filepath.Join(wsDir, ".dotdev.yml"), []byte(validYML), 0o644); err != nil {
+		t.Fatalf("write valid .dotdev.yml: %v", err)
+	}
+
+	// 2. Failed image build must fail preflight without closing running agents.
+	if err := os.WriteFile(failBuildFlag, []byte("1"), 0o644); err != nil {
+		t.Fatalf("write failBuildFlag: %v", err)
+	}
+	rec = doReq(srv, http.MethodPost, "/api/workspaces/demo/rebuild", "", cookie, csrf)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("rebuild with failed image build = %d, want 500 body=%s", rec.Code, rec.Body.String())
+	}
+	if proc.wasKilled() {
+		t.Fatal("failed image build must NOT close running agent sessions")
+	}
+	_ = os.Remove(failBuildFlag)
+
+	// 3. Failed policy lint must fail preflight without closing running agents.
+	if err := os.WriteFile(failLintFlag, []byte("1"), 0o644); err != nil {
+		t.Fatalf("write failLintFlag: %v", err)
+	}
+	rec = doReq(srv, http.MethodPost, "/api/workspaces/demo/rebuild", "", cookie, csrf)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("rebuild with failed policy lint = %d, want 500 body=%s", rec.Code, rec.Body.String())
+	}
+	if proc.wasKilled() {
+		t.Fatal("failed policy lint must NOT close running agent sessions")
+	}
+	_ = os.Remove(failLintFlag)
+
+	// Reset event log before the successful rebuild so we can assert exact ordering.
+	if err := os.WriteFile(eventLogPath, nil, 0o644); err != nil {
+		t.Fatalf("reset eventLogPath: %v", err)
+	}
+
+	// 4. Successful preflight closes agents immediately before recreating the sandbox.
+	rec = doReq(srv, http.MethodPost, "/api/workspaces/demo/rebuild", "", cookie, csrf)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("successful rebuild = %d, want 200 body=%s", rec.Code, rec.Body.String())
+	}
+	if !proc.wasKilled() {
+		t.Fatal("expected successful rebuild to close running agent sessions")
+	}
+
+	rawEvents, err := os.ReadFile(eventLogPath)
+	if err != nil {
+		t.Fatalf("read eventLogPath: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(rawEvents)), "\n")
+	wantOrder := []string{"docker-build", "policy-lint", "sandbox-get", "agent-killed", "sandbox-delete", "sandbox-create"}
+	if len(lines) != len(wantOrder) {
+		t.Fatalf("unexpected rebuild event sequence: got %v, want %v", lines, wantOrder)
+	}
+	for i := range wantOrder {
+		if lines[i] != wantOrder[i] {
+			t.Fatalf("rebuild event[%d] = %q, want %q (full sequence: %v)", i, lines[i], wantOrder[i], lines)
+		}
+	}
+
+	// Also verify fallback behavior for a Service without sandboxLifecycleHooker:
+	// a failed RebuildWorkspace must not close running agents.
+	mockSpawner := newWebFakeSpawner(nil)
+	mockSrv, _, mockCookie := newAgentTestServer(t, mockSpawner, nil, func(o *Options) {
+		o.Service = &mockService{
+			rebuildFn: func(context.Context, string, io.Writer) error {
+				return errors.New("preflight failed")
+			},
+		}
+	})
+	rec = doReq(mockSrv, http.MethodPost, "/api/workspaces/demo/agents/sessions",
+		`{"agent":"opencode"}`, mockCookie, csrf)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("mock launch agent = %d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = doReq(mockSrv, http.MethodPost, "/api/workspaces/demo/rebuild", "", mockCookie, csrf)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("mock failed rebuild = %d, want 500 body=%s", rec.Code, rec.Body.String())
+	}
+	if mockSpawner.processesFor("demo")[0].wasKilled() {
+		t.Fatal("failed mock rebuild must NOT close running agent sessions")
 	}
 }
 

@@ -3,8 +3,23 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 )
+
+var safeShellArgRe = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
+
+// shellQuote wraps s in POSIX single quotes, escaping embedded single quotes safely.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'"'"'`) + "'"
+}
+
+func safeWorkspaceArg(ws string) string {
+	if safeShellArgRe.MatchString(ws) {
+		return ws
+	}
+	return shellQuote(ws)
+}
 
 // Driver encapsulates the thin agent-specific ACP launch, capability, usage,
 // and error classification behavior for opencode, agy, and copilot.
@@ -43,7 +58,7 @@ func (b baseDriver) LoginCommand(workspace string) string {
 	if ws == "" {
 		return fmt.Sprintf("dotdev agent %s", b.kind)
 	}
-	return fmt.Sprintf("dotdev agent %s -w %s", b.kind, ws)
+	return fmt.Sprintf("dotdev agent -w %s %s", safeWorkspaceArg(ws), b.kind)
 }
 
 func (b baseDriver) ClassifyAuthError(stderr string, rpcMsg string) (bool, string) {
@@ -106,14 +121,15 @@ func (openCodeDriver) ResumeCommand(workspace, nativeSessionID string) string {
 	nid := strings.TrimSpace(nativeSessionID)
 	if ws == "" {
 		if nid != "" {
-			return fmt.Sprintf("dotdev agent opencode -- -s %s", nid)
+			return fmt.Sprintf("dotdev agent opencode -s %s", shellQuote(nid))
 		}
 		return "dotdev agent opencode"
 	}
+	wsArg := safeWorkspaceArg(ws)
 	if nid != "" {
-		return fmt.Sprintf("dotdev agent opencode -w %s -- -s %s", ws, nid)
+		return fmt.Sprintf("dotdev agent -w %s opencode -s %s", wsArg, shellQuote(nid))
 	}
-	return fmt.Sprintf("dotdev agent opencode -w %s", ws)
+	return fmt.Sprintf("dotdev agent -w %s opencode", wsArg)
 }
 
 func (openCodeDriver) LoginCommand(workspace string) string {
@@ -156,14 +172,15 @@ func (agyDriver) ResumeCommand(workspace, nativeSessionID string) string {
 	nid := strings.TrimSpace(nativeSessionID)
 	if ws == "" {
 		if nid != "" {
-			return fmt.Sprintf("dotdev agent agy -- -r %s", nid)
+			return fmt.Sprintf("dotdev agent agy -r %s", shellQuote(nid))
 		}
 		return "dotdev agent agy"
 	}
+	wsArg := safeWorkspaceArg(ws)
 	if nid != "" {
-		return fmt.Sprintf("dotdev agent agy -w %s -- -r %s", ws, nid)
+		return fmt.Sprintf("dotdev agent -w %s agy -r %s", wsArg, shellQuote(nid))
 	}
-	return fmt.Sprintf("dotdev agent agy -w %s", ws)
+	return fmt.Sprintf("dotdev agent -w %s agy", wsArg)
 }
 
 func (agyDriver) LoginCommand(workspace string) string {
@@ -212,14 +229,15 @@ func (copilotDriver) ResumeCommand(workspace, nativeSessionID string) string {
 	nid := strings.TrimSpace(nativeSessionID)
 	if ws == "" {
 		if nid != "" {
-			return fmt.Sprintf("dotdev agent copilot -- --resume=%s", nid)
+			return fmt.Sprintf("dotdev agent copilot --resume=%s", shellQuote(nid))
 		}
 		return "dotdev agent copilot"
 	}
+	wsArg := safeWorkspaceArg(ws)
 	if nid != "" {
-		return fmt.Sprintf("dotdev agent copilot -w %s -- --resume=%s", ws, nid)
+		return fmt.Sprintf("dotdev agent -w %s copilot --resume=%s", wsArg, shellQuote(nid))
 	}
-	return fmt.Sprintf("dotdev agent copilot -w %s", ws)
+	return fmt.Sprintf("dotdev agent -w %s copilot", wsArg)
 }
 
 func (copilotDriver) LoginCommand(workspace string) string {

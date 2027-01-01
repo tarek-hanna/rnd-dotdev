@@ -1,5 +1,5 @@
 import { Bot, Loader2, ShieldAlert, X } from "lucide-react";
-import { type FormEvent, type KeyboardEvent, useEffect, useState } from "react";
+import { type FormEvent, type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { AgentKind, AgentSessionDetail, WorkspaceSummary } from "../api/types";
 import { useToast } from "../context/ToastContext";
@@ -53,21 +53,39 @@ export function LaunchAgentModal({
   const [autoApprove, setAutoApprove] = useState<boolean>(false);
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [error, setError] = useState<string>("");
+  const wasOpenRef = useRef<boolean>(false);
 
   useEffect(() => {
+    const wasOpen = wasOpenRef.current;
+    wasOpenRef.current = open;
+
     if (!open) {
       return;
     }
-    const nextWs = pickInitialWorkspace(workspaces, initialWorkspace);
-    setWorkspace(nextWs);
-    setAgent(initialAgent);
-    setTitle("");
-    setWorkdir(defaultWorkdir(nextWs));
-    setWorkdirTouched(false);
-    setPrompt("");
-    setAutoApprove(false);
-    setError("");
-  }, [open, workspaces, initialWorkspace, initialAgent]);
+
+    if (!wasOpen) {
+      const nextWs = pickInitialWorkspace(workspaces, initialWorkspace);
+      setWorkspace(nextWs);
+      setAgent(initialAgent);
+      setTitle("");
+      setWorkdir(defaultWorkdir(nextWs));
+      setWorkdirTouched(false);
+      setPrompt("");
+      setAutoApprove(false);
+      setError("");
+      return;
+    }
+
+    if (!workspace && workspaces.length > 0) {
+      const nextWs = pickInitialWorkspace(workspaces, initialWorkspace);
+      if (nextWs) {
+        setWorkspace(nextWs);
+        if (!workdirTouched) {
+          setWorkdir(defaultWorkdir(nextWs));
+        }
+      }
+    }
+  }, [open, workspaces, initialWorkspace, initialAgent, workspace, workdirTouched]);
 
   const handleWorkspaceChange = (nextWorkspace: string) => {
     setWorkspace(nextWorkspace);

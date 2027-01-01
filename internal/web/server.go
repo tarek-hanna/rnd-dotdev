@@ -55,6 +55,7 @@ type Server struct {
 	sseKeepalive     time.Duration
 	baseCtx          context.Context
 	onRevoke         func(PairingCode)
+	hasLifecycleHook bool
 	handler          http.Handler
 }
 
@@ -119,6 +120,10 @@ func NewServer(opts Options) (*Server, error) {
 		sseKeepalive:     keepalive,
 		baseCtx:          baseCtx,
 		onRevoke:         opts.OnRevoke,
+	}
+	if hooker, ok := svc.(sandboxLifecycleHooker); ok {
+		hooker.SetBeforeSandboxReplace(s.closeWorkspaceAgents)
+		s.hasLifecycleHook = true
 	}
 
 	mux := http.NewServeMux()

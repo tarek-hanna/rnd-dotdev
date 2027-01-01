@@ -1,6 +1,11 @@
 package openshell
 
-import "testing"
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+)
 
 func TestResolveRemoteTarget(t *testing.T) {
 	cases := []struct {
@@ -93,4 +98,56 @@ func TestParsePortMappingsRejectsDuplicates(t *testing.T) {
 	if _, err := ParsePortMappings([]string{"4200", "4200:4200"}); err == nil {
 		t.Fatal("expected error for duplicate host port 4200")
 	}
+}
+
+func TestExecCommandCaptureLimited(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	t.Run("under limit", func(t *testing.T) {
+		out, truncated, err := execCommandCaptureLimited(ctx, 1024, "sh", "-c", "printf 'hello world\\n'")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if truncated {
+			t.Fatal("expected truncated=false")
+		}
+		if out != "hello world" {
+			t.Fatalf("got %q, want %q", out, "hello world")
+		}
+	})
+
+	t.Run("truncates and terminates large stream cleanly", func(t *testing.T) {
+		// Stream far more than maxBytes; execCommandCaptureLimited must cap at 128 bytes
+		// and terminate the child cleanly with truncated=true and err=nil.
+		out, truncated, err := execCommandCaptureLimited(ctx, 128, "sh", "-c", "while :; do printf 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'; done")
+		if err != nil {
+			t.Fatalf("unexpected error on truncation: %v", err)
+		}
+		if !truncated {
+			t.Fatal("expected truncated=true")
+		}
+		if len(out) != 128 || out != strings.Repeat("x", 128) {
+			t.Fatalf("got len=%d (%q), want 128 'x' chars", len(out), out)
+		}
+	})
+
+	t.Run("propagates non-zero exit before limit", func(t *testing.T) {
+		out, truncated, err := execCommandCaptureLimited(ctx, 1024, "sh", "-c", "echo boom >&2; exit 2")
+		if err == nil {
+			t.Fatal("expected non-nil error")
+		}
+		if truncated {
+			t.Fatal("expected truncated=false")
+		}
+		if out != "boom" {
+			t.Fatalf("got %q, want %q", out, "boom")
+		}
+	})
+
+	t.Run("rejects non-positive maxBytes", func(t *testing.T) {
+		if _, _, err := execCommandCaptureLimited(ctx, 0, "true"); err == nil {
+			t.Fatal("expected error for maxBytes=0")
+		}
+	})
 }

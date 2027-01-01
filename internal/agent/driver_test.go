@@ -105,8 +105,20 @@ func TestDriversConfigAndCommands(t *testing.T) {
 	if got := oc.Command(false); len(got) != 2 || got[0] != "opencode" || got[1] != "acp" {
 		t.Fatalf("opencode command = %v", got)
 	}
-	if got := oc.ResumeCommand("demo", "ses-1"); got != "dotdev agent opencode -w demo -- -s ses-1" {
+	if got := oc.LoginCommand("demo"); got != "dotdev agent -w demo opencode" {
+		t.Fatalf("opencode login(demo) = %q", got)
+	}
+	if got := oc.LoginCommand(""); got != "dotdev agent opencode" {
+		t.Fatalf("opencode login('') = %q", got)
+	}
+	if got := oc.ResumeCommand("demo", "ses-1"); got != "dotdev agent -w demo opencode -s 'ses-1'" {
 		t.Fatalf("opencode resume = %q", got)
+	}
+	if got := oc.ResumeCommand("", "ses-1"); got != "dotdev agent opencode -s 'ses-1'" {
+		t.Fatalf("opencode resume(no ws) = %q", got)
+	}
+	if got := oc.ResumeCommand("demo", ""); got != "dotdev agent -w demo opencode" {
+		t.Fatalf("opencode resume(no id) = %q", got)
 	}
 
 	agy, err := DriverFor(AgentAgy)
@@ -119,8 +131,17 @@ func TestDriversConfigAndCommands(t *testing.T) {
 	if got := agy.Command(true); len(got) != 4 || got[3] != "--dangerously-skip-permissions" {
 		t.Fatalf("agy command(true) = %v", got)
 	}
-	if got := agy.ResumeCommand("demo", "agy-9"); got != "dotdev agent agy -w demo -- -r agy-9" {
+	if got := agy.LoginCommand("demo"); got != "dotdev agent -w demo agy" {
+		t.Fatalf("agy login(demo) = %q", got)
+	}
+	if got := agy.ResumeCommand("demo", "agy-9"); got != "dotdev agent -w demo agy -r 'agy-9'" {
 		t.Fatalf("agy resume = %q", got)
+	}
+	if got := agy.ResumeCommand("", "agy-9"); got != "dotdev agent agy -r 'agy-9'" {
+		t.Fatalf("agy resume(no ws) = %q", got)
+	}
+	if got := agy.ResumeCommand("demo", ""); got != "dotdev agent -w demo agy" {
+		t.Fatalf("agy resume(no id) = %q", got)
 	}
 
 	cp, err := DriverFor(AgentCopilot)
@@ -130,8 +151,33 @@ func TestDriversConfigAndCommands(t *testing.T) {
 	if got := cp.Command(false); len(got) != 2 || got[0] != "copilot" || got[1] != "--acp" {
 		t.Fatalf("copilot command = %v", got)
 	}
-	if got := cp.ResumeCommand("demo", "cp-42"); got != "dotdev agent copilot -w demo -- --resume=cp-42" {
+	if got := cp.LoginCommand("demo"); got != "dotdev agent -w demo copilot" {
+		t.Fatalf("copilot login(demo) = %q", got)
+	}
+	if got := cp.ResumeCommand("demo", "cp-42"); got != "dotdev agent -w demo copilot --resume='cp-42'" {
 		t.Fatalf("copilot resume = %q", got)
+	}
+	if got := cp.ResumeCommand("", "cp-42"); got != "dotdev agent copilot --resume='cp-42'" {
+		t.Fatalf("copilot resume(no ws) = %q", got)
+	}
+	if got := cp.ResumeCommand("demo", ""); got != "dotdev agent -w demo copilot" {
+		t.Fatalf("copilot resume(no id) = %q", got)
+	}
+
+	// Verify shell metacharacters in native session ID and workspace are safely single-quoted.
+	maliciousID := "foo'; touch /tmp/pwn #"
+	wantQuoted := `'foo'"'"'; touch /tmp/pwn #'`
+	if got := oc.ResumeCommand("demo", maliciousID); got != "dotdev agent -w demo opencode -s "+wantQuoted {
+		t.Fatalf("opencode shell-quoted resume = %q", got)
+	}
+	if got := agy.ResumeCommand("demo", maliciousID); got != "dotdev agent -w demo agy -r "+wantQuoted {
+		t.Fatalf("agy shell-quoted resume = %q", got)
+	}
+	if got := cp.ResumeCommand("demo", maliciousID); got != "dotdev agent -w demo copilot --resume="+wantQuoted {
+		t.Fatalf("copilot shell-quoted resume = %q", got)
+	}
+	if got := oc.LoginCommand("bad;ws"); got != "dotdev agent -w 'bad;ws' opencode" {
+		t.Fatalf("opencode shell-quoted workspace = %q", got)
 	}
 
 	caps := cp.ClientCapabilities(true)

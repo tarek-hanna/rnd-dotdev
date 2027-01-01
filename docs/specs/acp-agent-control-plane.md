@@ -142,5 +142,5 @@ All routes sit under existing `withMiddleware` (`localhost` isolation, `dotdev_s
      - **Conversation:** Streaming Markdown/prose messages, collapsible tool cards (`Read`, `Edit` with diff, `Execute` with exit code), turn usage footer (tokens, duration, cost when reported).
      - **Sticky Approval / Elicitation Dock:** Full-width thumb-friendly **Allow Once / Allow Session / Deny** buttons or structured form inputs when waiting.
      - **Composer:** Auto-growing mobile-friendly prompt box (`Cmd/Ctrl+Enter` to send; mid-turn steer toggle when supported; hidden in `--read-only`).
-     - **Changes & Metrics Drawer/Tab:** Live `git status` + unified diff viewer + per-turn usage breakdown + copyable CLI resume command (`dotdev agent <agent> -w <ws>`).
+     - **Changes & Metrics Drawer/Tab:** Live `git status` + unified diff viewer + per-turn usage breakdown + copyable CLI resume command (`dotdev agent -w <ws> <agent>`).
 3. **Fleet Cards (`FleetPage.tsx`):** Show compact live agent count pill (`1 working`, `1 needs approval`) linking straight to that workspace's sessions.
