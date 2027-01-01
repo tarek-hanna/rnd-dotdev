@@ -175,3 +175,23 @@ func TestShellStartupCmd(t *testing.T) {
 		}
 	}
 }
+
+func TestFormatStartSandboxErrorHint(t *testing.T) {
+	baseErr := os.ErrInvalid
+	mismatchOut := "Error: supervisor authentication bundle does not match runtime session"
+
+	err := formatStartSandboxError("dotdev-rnd-dotdev", "rnd-dotdev", baseErr, mismatchOut)
+	if !strings.Contains(err.Error(), "dotdev rebuild -w rnd-dotdev") {
+		t.Fatalf("expected workspace rebuild hint, got: %v", err)
+	}
+
+	errNoWS := formatStartSandboxError("dotdev-openshell", "", baseErr, "supervisor authentication bundle does not match runtime generation")
+	if !strings.Contains(errNoWS.Error(), "`dotdev rebuild`") {
+		t.Fatalf("expected generic rebuild hint, got: %v", errNoWS)
+	}
+
+	plainErr := formatStartSandboxError("dotdev-rnd-dotdev", "rnd-dotdev", baseErr, "some other error")
+	if strings.Contains(plainErr.Error(), "Hint:") {
+		t.Fatalf("unexpected hint on unrelated error: %v", plainErr)
+	}
+}

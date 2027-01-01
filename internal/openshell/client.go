@@ -828,9 +828,26 @@ func (c *Client) StartSandbox(ctx context.Context) error {
 	cmd.Stdout = &out
 	cmd.Stderr = &out
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("start openshell sandbox %s: %w: %s", c.cfg.SandboxName, err, strings.TrimSpace(out.String()))
+		return formatStartSandboxError(c.cfg.SandboxName, c.cfg.WorkspaceName, err, out.String())
 	}
 	return nil
+}
+
+func formatStartSandboxError(sandboxName, workspaceName string, err error, rawOut string) error {
+	msg := strings.TrimSpace(rawOut)
+	lower := strings.ToLower(msg)
+	if strings.Contains(lower, "supervisor authentication bundle does not match runtime session") ||
+		strings.Contains(lower, "supervisor authentication bundle does not match runtime generation") {
+		rebuildCmd := "dotdev rebuild"
+		if ws := strings.TrimSpace(workspaceName); ws != "" {
+			rebuildCmd = fmt.Sprintf("dotdev rebuild -w %s", ws)
+		}
+		return fmt.Errorf(
+			"start openshell sandbox %s: %w: %s\nHint: OpenShell's Docker driver hit a stale runtime session mismatch (upstream issue #6614). Run `%s` to recreate the sandbox (persistent projects/config volumes and credentials are preserved).",
+			sandboxName, err, msg, rebuildCmd,
+		)
+	}
+	return fmt.Errorf("start openshell sandbox %s: %w: %s", sandboxName, err, msg)
 }
 
 // StopSandbox stops the OpenShell sandbox.
