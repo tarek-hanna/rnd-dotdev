@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 
+	"golang.org/x/term"
 	"gopkg.in/yaml.v3"
 )
 
@@ -937,26 +938,31 @@ func (c *Client) Exec(ctx context.Context, opts ExecOptions) (int, error) {
 	return 1, fmt.Errorf("exec in openshell sandbox %s: %w", c.cfg.SandboxName, err)
 }
 
-// Shell attaches an interactive shell inside the OpenShell sandbox via `openshell sandbox connect`.
+func shellStartupCmd(workspace string) []string {
+	target := DefaultProjectsDir
+	ws := strings.TrimSpace(workspace)
+	if ws != "" && !strings.ContainsAny(ws, `/\`) && !strings.Contains(ws, "..") {
+		target = DefaultProjectsDir + "/" + ws
+	}
+	return []string{
+		"bash", "-c",
+		`if [ -d "$1" ]; then cd "$1"; elif [ -d "$2" ]; then cd "$2"; fi; exec bash -l`,
+		"--",
+		target,
+		DefaultProjectsDir,
+	}
+}
+
+// Shell opens an interactive login shell inside the OpenShell sandbox, starting
+// in /workspace/projects/<workspace> when present (falling back to
+// /workspace/projects, then /workspace).
 func (c *Client) Shell(ctx context.Context) (int, error) {
-	bin, err := LookPath()
-	if err != nil {
-		return 1, err
-	}
-	// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
-	cmd := exec.CommandContext(ctx, bin, "sandbox", "connect", c.cfg.SandboxName)
-	cmd.Stdin = os.Stdin
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	err = cmd.Run()
-	if err == nil {
-		return 0, nil
-	}
-	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) {
-		return exitErr.ExitCode(), nil
-	}
-	return 1, fmt.Errorf("connect to openshell sandbox %s: %w", c.cfg.SandboxName, err)
+	return c.Exec(ctx, ExecOptions{
+		Cmd:         shellStartupCmd(c.cfg.WorkspaceName),
+		Workdir:     DefaultWorkspaceDir,
+		Interactive: true,
+		TTY:         term.IsTerminal(int(os.Stdin.Fd())),
+	})
 }
 
 // ensureProviderProfile imports a minimal OpenShell provider profile if not already present.

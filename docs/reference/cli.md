@@ -21,7 +21,7 @@ Most workspace commands accept `-w` / `--workspace <workspace>` to target a work
 | Command | Description | Key Flags |
 |---|---|---|
 | `dotdev exec <cmd...>` | Run a command inside `/workspace` (`SetInterspersed(false)`) | `-w, --workspace <ws>` |
-| `dotdev shell` | Open an interactive shell inside `/workspace` | `-w, --workspace <ws>` |
+| `dotdev shell` | Open an interactive shell in `/workspace/projects/<workspace>` (falls back to `/workspace/projects` or `/workspace`) | `-w, --workspace <ws>` |
 | `dotdev agent opencode` | Launch OpenCode CLI | `-w, --workspace <ws>`, `--remote` |
 | `dotdev agent agy` | Launch Antigravity CLI (`agy`) | `-w, --workspace <ws>` |
 | `dotdev agent copilot` | Launch GitHub Copilot CLI | `-w, --workspace <ws>` |

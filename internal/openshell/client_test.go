@@ -157,3 +157,21 @@ func TestRedactSecret(t *testing.T) {
 		t.Fatalf("redactSecret empty text = %q", got)
 	}
 }
+
+func TestShellStartupCmd(t *testing.T) {
+	cmd := shellStartupCmd("rnd-dotdev")
+	if len(cmd) != 6 || cmd[0] != "bash" || cmd[1] != "-c" || cmd[3] != "--" {
+		t.Fatalf("unexpected shellStartupCmd structure: %#v", cmd)
+	}
+	if cmd[4] != "/workspace/projects/rnd-dotdev" || cmd[5] != "/workspace/projects" {
+		t.Fatalf("unexpected targets: got %q and %q", cmd[4], cmd[5])
+	}
+
+	// Empty or unsafe workspace names fall back to /workspace/projects.
+	for _, ws := range []string{"", "  ", "../escape", "a/b"} {
+		got := shellStartupCmd(ws)
+		if got[4] != "/workspace/projects" {
+			t.Fatalf("shellStartupCmd(%q)[4] = %q, want /workspace/projects", ws, got[4])
+		}
+	}
+}
