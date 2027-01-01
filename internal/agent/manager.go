@@ -421,10 +421,21 @@ func (m *Manager) LaunchSession(ctx context.Context, workspace string, req Launc
 		return nil, err
 	}
 
+	resumeNativeID := strings.TrimSpace(req.ResumeNativeID)
+
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
 		return nil, fmt.Errorf("%w: agent manager is closed", ErrConflict)
+	}
+	if existingID := m.findActiveTrackedByNativeLocked(workspace, agentKind, resumeNativeID); existingID != "" {
+		m.mu.Unlock()
+		if strings.TrimSpace(req.Prompt) != "" {
+			if err := m.SendPrompt(ctx, workspace, existingID, PromptRequest{Prompt: req.Prompt}); err != nil {
+				return nil, err
+			}
+		}
+		return m.GetSession(workspace, existingID, 0)
 	}
 	if err := m.checkLimitsLocked(workspace); err != nil {
 		m.mu.Unlock()
@@ -447,7 +458,7 @@ func (m *Manager) LaunchSession(ctx context.Context, workspace string, req Launc
 			ID:              id,
 			Workspace:       workspace,
 			Agent:           agentKind,
-			NativeSessionID: strings.TrimSpace(req.ResumeNativeID),
+			NativeSessionID: resumeNativeID,
 			Title:           title,
 			Workdir:         workdir,
 			Status:          StatusStarting,
@@ -467,7 +478,7 @@ func (m *Manager) LaunchSession(ctx context.Context, workspace string, req Launc
 		subs:           make(map[uint64]*sessionSub),
 	}
 
-	if err := m.attachProcess(ctx, rt, strings.TrimSpace(req.ResumeNativeID)); err != nil {
+	if err := m.attachProcess(ctx, rt, resumeNativeID); err != nil {
 		return nil, err
 	}
 
@@ -476,6 +487,16 @@ func (m *Manager) LaunchSession(ctx context.Context, workspace string, req Launc
 		m.mu.Unlock()
 		m.stopRuntime(rt)
 		return nil, fmt.Errorf("%w: agent manager is closed", ErrConflict)
+	}
+	if existingID := m.findActiveTrackedByNativeLocked(workspace, agentKind, resumeNativeID); existingID != "" {
+		m.mu.Unlock()
+		m.stopRuntime(rt)
+		if strings.TrimSpace(req.Prompt) != "" {
+			if err := m.SendPrompt(ctx, workspace, existingID, PromptRequest{Prompt: req.Prompt}); err != nil {
+				return nil, err
+			}
+		}
+		return m.GetSession(workspace, existingID, 0)
 	}
 	if err := m.checkLimitsLocked(workspace); err != nil {
 		m.mu.Unlock()
@@ -708,13 +729,13 @@ func (m *Manager) GetSession(workspace, id string, afterSeq int64) (*SessionDeta
 		return nil, err
 	}
 
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+
 	events, err := m.store.ReadEvents(workspace, id, afterSeq)
 	if err != nil {
 		return nil, err
 	}
-
-	rt.mu.Lock()
-	defer rt.mu.Unlock()
 
 	perms := make([]PendingPermission, 0, len(rt.pendingPerms))
 	for _, p := range rt.pendingPerms {
@@ -1544,6 +1565,34 @@ func (m *Manager) reapIdleProcesses(now time.Time) {
 			m.stopRuntime(rt)
 		}
 	}
+}
+
+func (m *Manager) findActiveTrackedByNativeLocked(workspace string, agentKind AgentKind, nativeID string) string {
+	if nativeID == "" {
+		return ""
+	}
+	var (
+		bestID        string
+		bestUpdatedAt time.Time
+	)
+	for _, rt := range m.sessions {
+		rt.mu.Lock()
+		match := rt.summary.Workspace == workspace &&
+			rt.summary.Agent == agentKind &&
+			rt.summary.NativeSessionID == nativeID &&
+			rt.summary.Status != StatusArchived
+		id := rt.summary.ID
+		updatedAt := rt.summary.UpdatedAt
+		rt.mu.Unlock()
+		if !match {
+			continue
+		}
+		if bestID == "" || updatedAt.After(bestUpdatedAt) || (updatedAt.Equal(bestUpdatedAt) && id < bestID) {
+			bestID = id
+			bestUpdatedAt = updatedAt
+		}
+	}
+	return bestID
 }
 
 func (m *Manager) checkLimitsLocked(workspace string) error {

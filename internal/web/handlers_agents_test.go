@@ -46,6 +46,8 @@ type webFakeACPOpts struct {
 	requirePerm      bool
 	requireElicit    bool
 	blockUntilCancel bool
+	listSessions     []map[string]any
+	listErrMsg       string
 }
 
 func newWebFakeACPProcess(opts webFakeACPOpts) *webFakeACPProcess {
@@ -143,6 +145,30 @@ func (p *webFakeACPProcess) serve() {
 				"result": map[string]any{
 					"protocolVersion":   1,
 					"agentCapabilities": caps,
+				},
+			})
+
+		case "session/list":
+			if p.opts.listErrMsg != "" {
+				p.send(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      msg["id"],
+					"error": map[string]any{
+						"code":    -32000,
+						"message": p.opts.listErrMsg,
+					},
+				})
+				continue
+			}
+			sessions := p.opts.listSessions
+			if sessions == nil {
+				sessions = []map[string]any{}
+			}
+			p.send(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      msg["id"],
+				"result": map[string]any{
+					"sessions": sessions,
 				},
 			})
 
@@ -842,6 +868,7 @@ func TestAgentSecurityAuthCSRFReadOnlyAndErrorMapping(t *testing.T) {
 		{http.MethodGet, "/api/agents/sessions", ""},
 		{http.MethodGet, "/api/agents/metrics", ""},
 		{http.MethodGet, "/api/agents/stream", ""},
+		{http.MethodGet, "/api/workspaces/demo/agents/discover", ""},
 		{http.MethodGet, "/api/workspaces/demo/agents/sessions", ""},
 		{http.MethodGet, "/api/workspaces/demo/agents/sessions/" + sess.ID, ""},
 		{http.MethodGet, "/api/workspaces/demo/agents/sessions/" + sess.ID + "/stream", ""},
@@ -965,6 +992,7 @@ func TestAgentSecurityAuthCSRFReadOnlyAndErrorMapping(t *testing.T) {
 	for _, path := range []string{
 		"/api/agents/sessions",
 		"/api/agents/metrics",
+		"/api/workspaces/demo/agents/discover",
 		"/api/workspaces/demo/agents/sessions",
 		"/api/workspaces/demo/agents/sessions/" + roSess.ID,
 		"/api/workspaces/demo/agents/sessions/" + roSess.ID + "/diff",
@@ -1314,5 +1342,136 @@ func TestWorkspaceLifecycleActionsCloseAgentSubprocesses(t *testing.T) {
 	srv.Close()
 	if !spawner.processesFor("alpha")[2].wasKilled() {
 		t.Fatal("expected srv.Close() to terminate remaining ACP processes")
+	}
+}
+
+func TestAgentDiscoverEndpointAndDeduplicatedResume(t *testing.T) {
+	t.Parallel()
+
+	spawner := newWebFakeSpawner(func(_ string, argv []string) webFakeACPOpts {
+		if len(argv) == 0 {
+			return webFakeACPOpts{}
+		}
+		switch argv[0] {
+		case "opencode":
+			return webFakeACPOpts{
+				nativeID: "oc-web-1",
+				listSessions: []map[string]any{
+					{
+						"sessionId": "oc-web-1",
+						"cwd":       "/workspace/projects/app",
+						"title":     "OpenCode Web Session",
+						"updatedAt": "2027-01-01T19:34:34Z",
+					},
+				},
+			}
+		case "agy":
+			return webFakeACPOpts{
+				nativeID: "agy-web-1",
+				listSessions: []map[string]any{
+					{
+						"sessionId": "agy-web-1",
+						"cwd":       "/workspace",
+						"title":     "Agy Web Session",
+						"updatedAt": "2027-01-01T19:40:00Z",
+					},
+				},
+			}
+		case "copilot":
+			return webFakeACPOpts{
+				listErrMsg: "not logged in",
+			}
+		default:
+			return webFakeACPOpts{}
+		}
+	})
+
+	srv, _, cookie := newAgentTestServer(t, spawner, nil, nil)
+	csrf := map[string]string{"X-Dotdev-CSRF": "1"}
+
+	// Resume oc-web-1 via HTTP POST, then verify second POST deduplicates to the same session.
+	rec := doReq(srv, http.MethodPost, "/api/workspaces/demo/agents/sessions",
+		`{"agent":"opencode","title":"OpenCode Web Session","workdir":"/workspace/projects/app","resumeNativeId":"oc-web-1"}`, cookie, csrf)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST first resume = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var resumed1 agent.SessionDetail
+	if err := json.Unmarshal(rec.Body.Bytes(), &resumed1); err != nil {
+		t.Fatalf("unmarshal resumed1: %v", err)
+	}
+
+	rec = doReq(srv, http.MethodPost, "/api/workspaces/demo/agents/sessions",
+		`{"agent":"opencode","title":"Duplicate Attempt","workdir":"/workspace/projects/app","resumeNativeId":"oc-web-1"}`, cookie, csrf)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST second resume = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var resumed2 agent.SessionDetail
+	if err := json.Unmarshal(rec.Body.Bytes(), &resumed2); err != nil {
+		t.Fatalf("unmarshal resumed2: %v", err)
+	}
+	if resumed2.ID != resumed1.ID {
+		t.Fatalf("expected deduplicated resume ID %q, got %q", resumed1.ID, resumed2.ID)
+	}
+
+	// Discover across all agents: newest-first (agy then opencode), TrackedID populated for oc-web-1,
+	// and partial error recorded for copilot.
+	rec = doReq(srv, http.MethodGet, "/api/workspaces/demo/agents/discover", "", cookie, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET discover = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var disc agent.DiscoverResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &disc); err != nil {
+		t.Fatalf("unmarshal discover: %v", err)
+	}
+	if len(disc.Sessions) != 2 {
+		t.Fatalf("expected 2 discovered sessions, got %+v", disc.Sessions)
+	}
+	if disc.Sessions[0].Agent != agent.AgentAgy || disc.Sessions[0].NativeSessionID != "agy-web-1" || disc.Sessions[0].TrackedID != "" {
+		t.Fatalf("unexpected first discovered session: %+v", disc.Sessions[0])
+	}
+	if disc.Sessions[1].Agent != agent.AgentOpenCode || disc.Sessions[1].NativeSessionID != "oc-web-1" || disc.Sessions[1].TrackedID != resumed1.ID {
+		t.Fatalf("unexpected second discovered session (want trackedId=%s): %+v", resumed1.ID, disc.Sessions[1])
+	}
+	if disc.Errors["copilot"] == "" {
+		t.Fatalf("expected copilot error in discover result, got %+v", disc.Errors)
+	}
+
+	// Discover with ?agent=opencode filter returns only opencode and no copilot error.
+	rec = doReq(srv, http.MethodGet, "/api/workspaces/demo/agents/discover?agent=opencode", "", cookie, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET discover?agent=opencode = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var filtered agent.DiscoverResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &filtered); err != nil {
+		t.Fatalf("unmarshal filtered discover: %v", err)
+	}
+	if len(filtered.Sessions) != 1 || filtered.Sessions[0].Agent != agent.AgentOpenCode || filtered.Sessions[0].TrackedID != resumed1.ID {
+		t.Fatalf("unexpected filtered discover sessions: %+v", filtered.Sessions)
+	}
+	if len(filtered.Errors) != 0 {
+		t.Fatalf("expected no errors for filtered opencode discover, got %+v", filtered.Errors)
+	}
+
+	// Invalid agent query param -> 400 Bad Request.
+	rec = doReq(srv, http.MethodGet, "/api/workspaces/demo/agents/discover?agent=bogus", "", cookie, nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("GET discover?agent=bogus = %d, want 400 body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Read-only mode permits GET /api/workspaces/{name}/agents/discover.
+	roSrv, _, roCookie := newAgentTestServer(t, spawner, nil, func(o *Options) {
+		o.ReadOnly = true
+		o.LocalURL = ""
+	})
+	rec = doReq(roSrv, http.MethodGet, "/api/workspaces/demo/agents/discover?agent=agy", "", roCookie, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("--read-only GET discover?agent=agy = %d, want 200 body=%s", rec.Code, rec.Body.String())
+	}
+	var roDisc agent.DiscoverResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &roDisc); err != nil {
+		t.Fatalf("unmarshal roDisc: %v", err)
+	}
+	if len(roDisc.Sessions) != 1 || roDisc.Sessions[0].Agent != agent.AgentAgy {
+		t.Fatalf("unexpected --read-only discover result: %+v", roDisc)
 	}
 }

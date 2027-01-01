@@ -111,6 +111,9 @@ export function formatRelativeTime(iso: string): string {
   if (Number.isNaN(ms)) {
     return iso;
   }
+  if (date.getUTCFullYear() <= 1) {
+    return "—";
+  }
   const diffSeconds = Math.floor((Date.now() - ms) / 1_000);
   if (diffSeconds < 45) {
     return "just now";

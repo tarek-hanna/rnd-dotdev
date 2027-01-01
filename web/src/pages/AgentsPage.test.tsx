@@ -1,7 +1,13 @@
 import "@testing-library/jest-dom/vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AgentMetricsSummary, AgentSessionSummary, WorkspaceSummary } from "../api/types";
+import type {
+  AgentMetricsSummary,
+  AgentSessionDetail,
+  AgentSessionSummary,
+  DiscoveredAgentSession,
+  WorkspaceSummary,
+} from "../api/types";
 import { AuthProvider } from "../context/AuthContext";
 import { RouterProvider } from "../context/RouterContext";
 import { ToastProvider } from "../context/ToastContext";
@@ -250,6 +256,58 @@ const METRICS_REPORTED: AgentMetricsSummary = {
   },
 };
 
+const DISCOVERED_CLI_SESSIONS: DiscoveredAgentSession[] = [
+  {
+    workspace: "api-service",
+    agent: "agy",
+    nativeSessionId: "conv-agy-1234567890abcdef",
+    title: "Debug container TLS handshake",
+    workdir: "/workspace/projects/api-service",
+    updatedAt: "2027-01-01T10:10:00Z",
+  },
+  {
+    workspace: "api-service",
+    agent: "opencode",
+    nativeSessionId: "ses_opencode_99887766",
+    title: "Refactor auth middleware",
+    workdir: "/workspace/projects/api-service",
+    updatedAt: "2027-01-01T10:15:00Z",
+    trackedId: "aaaaaaaaaaaaaaaa",
+  },
+];
+
+const RESUMED_SESSION_DETAIL: AgentSessionDetail = {
+  id: "resumed-session-42",
+  workspace: "api-service",
+  agent: "agy",
+  nativeSessionId: "conv-agy-1234567890abcdef",
+  title: "Debug container TLS handshake",
+  workdir: "/workspace/projects/api-service",
+  status: "idle",
+  supportsSteering: false,
+  pendingApprovals: 0,
+  pendingElicitations: [],
+  pendingPermissions: [],
+  events: [],
+  configOptions: [],
+  metrics: {
+    turns: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    cachedReadTokens: 0,
+    reasoningTokens: 0,
+    contextUsed: 0,
+    contextLimit: 0,
+    costUsd: 0,
+    costReported: false,
+    durationMs: 0,
+    toolCalls: 0,
+    toolErrors: 0,
+  },
+  createdAt: "2027-01-01T10:20:00Z",
+  updatedAt: "2027-01-01T10:20:00Z",
+};
+
 function renderAgentsPage() {
   return render(
     <RouterProvider>
@@ -400,6 +458,89 @@ describe("AgentsPage", () => {
     expect(await screen.findByText("Build dashboard charts")).toBeInTheDocument();
     await waitFor(() => {
       expect(screen.queryByRole("button", { name: /new session/i })).not.toBeInTheDocument();
+    });
+  });
+
+  it("discovers CLI sessions, opens tracked sessions, and resumes untracked sessions with resumeNativeId", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = resolveRequestUrl(input);
+      if (url === "/api/auth/me") {
+        return jsonResponse({
+          authenticated: true,
+          readOnly: false,
+          via: "local",
+          hostCapabilities: { editors: true },
+        });
+      }
+      if (url === "/api/workspaces") {
+        return jsonResponse({ workspaces: WORKSPACES });
+      }
+      if (url.startsWith("/api/agents/sessions")) {
+        return jsonResponse({ sessions: ACTIVE_SESSIONS, pendingAttentionCount: 2 });
+      }
+      if (url.startsWith("/api/agents/metrics")) {
+        return jsonResponse(METRICS_REPORTED);
+      }
+      if (url === "/api/workspaces/api-service/agents/discover") {
+        return jsonResponse({
+          sessions: DISCOVERED_CLI_SESSIONS,
+          errors: { copilot: "Copilot CLI is not logged in" },
+        });
+      }
+      if (url === "/api/workspaces/api-service/agents/sessions" && init?.method === "POST") {
+        return jsonResponse(RESUMED_SESSION_DETAIL);
+      }
+      return jsonResponse({ error: "not found" }, 404);
+    });
+
+    renderAgentsPage();
+
+    expect(await screen.findByText("Build dashboard charts")).toBeInTheDocument();
+
+    // Switch to CLI Sessions tab
+    fireEvent.click(screen.getByRole("tab", { name: /cli sessions/i }));
+
+    const cliSection = await screen.findByLabelText("CLI Sessions");
+    expect(
+      await within(cliSection).findByText("Debug container TLS handshake"),
+    ).toBeInTheDocument();
+    expect(within(cliSection).getByText("Refactor auth middleware")).toBeInTheDocument();
+
+    // Displays AgentBadges for both agy and opencode
+    expect(cliSection.querySelector('[data-agent="agy"]')).toHaveTextContent("Agy");
+    expect(cliSection.querySelector('[data-agent="opencode"]')).toHaveTextContent("OpenCode");
+
+    // Non-fatal copilot error shown without hiding discovered sessions
+    expect(within(cliSection).getByText(/Copilot CLI is not logged in/)).toBeInTheDocument();
+
+    // Tracked session shows "Open" and navigates straight to tracked session
+    const openBtn = within(cliSection).getByRole("button", { name: /^open$/i });
+    expect(openBtn).toBeInTheDocument();
+    fireEvent.click(openBtn);
+    expect(window.location.pathname).toBe("/workspaces/api-service/agents/aaaaaaaaaaaaaaaa");
+
+    // Untracked session shows "Resume in UI" and POSTs resumeNativeId
+    const resumeBtn = within(cliSection).getByRole("button", { name: /resume in ui/i });
+    fireEvent.click(resumeBtn);
+
+    await waitFor(() => {
+      const postCall = fetchMock.mock.calls.find(
+        ([reqInput, reqInit]) =>
+          resolveRequestUrl(reqInput) === "/api/workspaces/api-service/agents/sessions" &&
+          reqInit?.method === "POST",
+      );
+      expect(postCall).toBeDefined();
+      const body = JSON.parse(String(postCall?.[1]?.body ?? "{}"));
+      expect(body).toEqual({
+        agent: "agy",
+        resumeNativeId: "conv-agy-1234567890abcdef",
+        workdir: "/workspace/projects/api-service",
+        title: "Debug container TLS handshake",
+      });
+    });
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe("/workspaces/api-service/agents/resumed-session-42");
     });
   });
 });
