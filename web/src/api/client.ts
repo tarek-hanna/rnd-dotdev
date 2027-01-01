@@ -112,7 +112,9 @@ function normalizeWorkspaceSummary(ws: WorkspaceSummary): WorkspaceSummary {
 
 function normalizeWorkspaceDetail(detail: WorkspaceDetail): WorkspaceDetail {
   return {
+    ...detail,
     ...normalizeWorkspaceSummary(detail),
+    allowRegistries: detail.allowRegistries ?? false,
     packages: detail.packages ?? [],
     extraBinaries: detail.extraBinaries ?? [],
     declaredPorts: detail.declaredPorts ?? [],
