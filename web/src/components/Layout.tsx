@@ -1,6 +1,7 @@
-import { Eye, Layers, LogOut, ScrollText, Settings, Terminal, User } from "lucide-react";
+import { Bot, Eye, Layers, LogOut, ScrollText, Settings, Terminal, User } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { api } from "../api/client";
+import { subscribeAgentFleetStream } from "../api/sse";
 import type { SystemInfoResponse } from "../api/types";
 import { useAuth } from "../context/AuthContext";
 import { useRouter } from "../context/RouterContext";
@@ -21,7 +22,16 @@ const NAV_ITEMS: NavItem[] = [
     label: "Fleet",
     path: "/",
     icon: Layers,
-    matches: (pathname) => pathname === "/" || pathname.startsWith("/workspaces/"),
+    matches: (pathname) =>
+      pathname === "/" || (pathname.startsWith("/workspaces/") && !pathname.includes("/agents/")),
+  },
+  {
+    label: "Agents",
+    path: "/agents",
+    icon: Bot,
+    matches: (pathname) =>
+      pathname === "/agents" ||
+      (pathname.startsWith("/workspaces/") && pathname.includes("/agents/")),
   },
   {
     label: "Logs",
@@ -47,6 +57,7 @@ export function Layout({ children }: LayoutProps) {
   const { auth, logout } = useAuth();
   const { pathname, navigate } = useRouter();
   const [sysInfo, setSysInfo] = useState<SystemInfoResponse | null>(null);
+  const [pendingAttentionCount, setPendingAttentionCount] = useState<number>(0);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -56,7 +67,23 @@ export function Layout({ children }: LayoutProps) {
       .catch(() => {
         // Non-blocking health badge.
       });
+    void api
+      .listAgentSessions({ archived: false }, controller.signal)
+      .then((res) => setPendingAttentionCount(res.pendingAttentionCount ?? 0))
+      .catch(() => {
+        // Non-blocking attention count badge.
+      });
     return () => controller.abort();
+  }, []);
+
+  useEffect(() => {
+    return subscribeAgentFleetStream({
+      onFleet: (evt) => {
+        if (typeof evt.pendingAttentionCount === "number") {
+          setPendingAttentionCount(evt.pendingAttentionCount);
+        }
+      },
+    });
   }, []);
 
   const readOnly = Boolean(auth?.readOnly || sysInfo?.readOnly);
@@ -83,6 +110,7 @@ export function Layout({ children }: LayoutProps) {
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = item.matches(pathname);
+            const showAttention = item.path === "/agents" && pendingAttentionCount > 0;
             return (
               <button
                 key={item.path}
@@ -96,7 +124,15 @@ export function Layout({ children }: LayoutProps) {
                 }`}
               >
                 <Icon className="h-4 w-4 shrink-0" />
-                <span>{item.label}</span>
+                <span className="flex-1 text-left">{item.label}</span>
+                {showAttention ? (
+                  <span
+                    aria-label={`${pendingAttentionCount} agent sessions need attention`}
+                    className="inline-flex min-w-[20px] items-center justify-center rounded-full bg-amber-500 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white"
+                  >
+                    {pendingAttentionCount > 99 ? "99+" : pendingAttentionCount}
+                  </span>
+                ) : null}
               </button>
             );
           })}
@@ -140,11 +176,7 @@ export function Layout({ children }: LayoutProps) {
 
       {/* Mobile Top Header */}
       <header className="sticky top-0 z-30 flex h-14 items-center justify-between border-b border-zinc-200 bg-white/90 px-4 backdrop-blur-md md:hidden dark:border-zinc-800/90 dark:bg-zinc-950/90">
-        <button
-          type="button"
-          onClick={() => navigate("/")}
-          className="flex items-center gap-2"
-        >
+        <button type="button" onClick={() => navigate("/")} className="flex items-center gap-2">
           <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-sky-500/15 text-sky-600 dark:text-sky-400">
             <Terminal className="h-4 w-4" />
           </div>
@@ -193,23 +225,34 @@ export function Layout({ children }: LayoutProps) {
         aria-label="Mobile navigation"
         className="safe-bottom fixed inset-x-0 bottom-0 z-30 border-t border-zinc-200 bg-white/95 backdrop-blur-md md:hidden dark:border-zinc-800/90 dark:bg-zinc-950/95"
       >
-        <div className="grid grid-cols-4">
+        <div className="grid grid-cols-5">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = item.matches(pathname);
+            const showAttention = item.path === "/agents" && pendingAttentionCount > 0;
             return (
               <button
                 key={item.path}
                 type="button"
                 onClick={() => navigate(item.path)}
                 aria-current={active ? "page" : undefined}
-                className={`flex min-h-[52px] flex-col items-center justify-center gap-1 px-2 pt-2 pb-1 text-[11px] font-medium transition ${
+                className={`flex min-h-[52px] flex-col items-center justify-center gap-1 px-1.5 pt-2 pb-1 text-[11px] font-medium transition ${
                   active
                     ? "text-sky-600 dark:text-sky-400"
                     : "text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
                 }`}
               >
-                <Icon className="h-5 w-5" />
+                <span className="relative">
+                  <Icon className="h-5 w-5" />
+                  {showAttention ? (
+                    <span
+                      aria-hidden="true"
+                      className="absolute -top-1 -right-2 inline-flex min-w-[16px] items-center justify-center rounded-full bg-amber-500 px-1 font-mono text-[9px] font-bold text-white"
+                    >
+                      {pendingAttentionCount > 9 ? "9+" : pendingAttentionCount}
+                    </span>
+                  ) : null}
+                </span>
                 <span>{item.label}</span>
               </button>
             );

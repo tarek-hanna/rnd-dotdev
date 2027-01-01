@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"dotdev/internal/agent"
 )
 
 func (s *Server) handleListWorkspaces(w http.ResponseWriter, r *http.Request) {
@@ -38,7 +40,32 @@ func (s *Server) handleGetWorkspace(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, detail)
 }
 
+func (s *Server) closeWorkspaceAgents(name string) {
+	if s.agents != nil {
+		s.agents.CloseWorkspace(name)
+	}
+}
+
+func (s *Server) closeAllWorkspaceAgents() {
+	if s.agents == nil {
+		return
+	}
+	sessions, _, err := s.agents.ListSessions(agent.ListSessionsFilter{IncludeArchived: true})
+	if err != nil {
+		return
+	}
+	seen := make(map[string]struct{}, len(sessions))
+	for _, sess := range sessions {
+		if _, ok := seen[sess.Workspace]; ok {
+			continue
+		}
+		seen[sess.Workspace] = struct{}{}
+		s.agents.CloseWorkspace(sess.Workspace)
+	}
+}
+
 func (s *Server) handleStopAllWorkspaces(w http.ResponseWriter, r *http.Request) {
+	s.closeAllWorkspaceAgents()
 	res, err := s.svc.StopAllWorkspaces(r.Context())
 	if err != nil {
 		writeServiceError(w, err)
@@ -64,6 +91,7 @@ func (s *Server) handleStopWorkspace(w http.ResponseWriter, r *http.Request) {
 		writeServiceError(w, err)
 		return
 	}
+	s.closeWorkspaceAgents(name)
 	if err := s.svc.StopWorkspace(r.Context(), name); err != nil {
 		writeServiceError(w, err)
 		return
@@ -80,6 +108,7 @@ func (s *Server) handleRestartWorkspace(w http.ResponseWriter, r *http.Request) 
 		writeServiceError(w, err)
 		return
 	}
+	s.closeWorkspaceAgents(name)
 	if err := s.svc.RestartWorkspace(r.Context(), name); err != nil {
 		writeServiceError(w, err)
 		return
@@ -97,6 +126,7 @@ func (s *Server) handleRebuildWorkspace(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	s.runStreamableAction(w, r, func(ctx context.Context, out io.Writer) error {
+		s.closeWorkspaceAgents(name)
 		return s.svc.RebuildWorkspace(ctx, name, out)
 	})
 }

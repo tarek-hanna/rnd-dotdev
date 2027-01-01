@@ -10,6 +10,7 @@ docker/
   AGENT_CONTEXT.md             Canonical runtime context symlinked into agent CLIs in the sandbox
   openshell-agent.Dockerfile   Slim ubuntu:26.04 base image (uid/gid 1000, OSS tools only)
 internal/
+  agent/                       ACP JSON-RPC 2.0 engine, per-agent drivers, host-side journals, and idempotent metrics store
   cli/                         Unified Cobra commands (root, workspace, web, creds, gh, config, openshell_remote, update, version)
   config/                      .dotdev.yml v2 loader and starter template
   dockerfile/                  In-memory layered Dockerfile generator + package validation

@@ -34,7 +34,7 @@ Most workspace commands accept `-w` / `--workspace <workspace>` to target a work
 
 | Command | Description | Key Flags |
 |---|---|---|
-| `dotdev web` | Start the foreground Mission Control web dashboard on `127.0.0.1` with terminal QR/short-code pairing | `--port <port>` (default `7777`, auto-probes up to `7799`), `--remote` (expose privately via `tailscale serve` HTTPS), `--https-port <port>`, `--read-only` (reject mutating API calls with HTTP 403), `--no-open` (do not auto-open browser) |
+| `dotdev web` | Start the foreground Mission Control web dashboard on `127.0.0.1` with terminal QR/short-code pairing, live ACP agent sessions (`opencode`, `agy`, `copilot`), 1-tap approvals and elicitation forms, per-workspace tagged session history, live Git diffs, and usage metrics | `--port <port>` (default `7777`, auto-probes up to `7799`), `--remote` (expose privately via `tailscale serve` HTTPS), `--https-port <port>`, `--read-only` (reject mutating API calls with HTTP 403), `--no-open` (do not auto-open browser) |
 
 ## Host Editors
 

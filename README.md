@@ -57,7 +57,7 @@ Pass `-w` / `--workspace <workspace>` to target a workspace from any directory. 
 | `dotdev exec <cmd...>` / `shell` | Run a command or open a shell in `/workspace` |
 | `dotdev agent opencode \| agy \| copilot` | Launch an agent CLI inside the sandbox |
 | `dotdev agent --remote opencode` | Expose OpenCode via Tailscale HTTPS (`remote stop` tears it down) |
-| `dotdev web [--remote] [--read-only]` | Launch the Mission Control web dashboard with QR pairing |
+| `dotdev web [--remote] [--read-only]` | Launch the Mission Control web dashboard with QR pairing, live ACP agent sessions (`opencode`, `agy`, `copilot`), per-workspace history, and usage metrics |
 | `dotdev expose <port...>` | Forward sandbox port(s) to `127.0.0.1` (`list`, `stop`) |
 | `dotdev editor vscode \| zed` | Open `/workspace/projects` in a host editor over SSH |
 | `dotdev creds set \| list \| remove` | Manage global or workspace credentials |

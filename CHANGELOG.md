@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- ACP-native Agent Control Plane inside `dotdev web` (`internal/agent/` + `web/`): unified live JSON-RPC 2.0 interaction over `openshell sandbox exec --no-tty` for `opencode`, `agy`, and `copilot`, per-workspace tagged active and historical sessions, 1-tap permission approvals and Copilot elicitation forms, live Git diffs, and idempotent token/context/cost/tool usage metrics persisted on the host (`agent-sessions.json`, `agent-journals/`, `agent-metrics.json`).
 - `dotdev web` Mission Control web dashboard (`--port`, `--remote`, `--https-port`, `--read-only`, `--no-open`) embedded directly into the Go binary (`internal/web/` + `web/`), featuring persistent multi-device HMAC cookie sessions (`~/.config/dotdev/openshell/sessions.json` with `0600` atomic writes, per-device listing, server-side logout, and single-device revocation with targeted SSE stream cancellation), terminal/SVG QR and short-code pairing (`rsc.io/qr`), CSRF/Origin protection, live SSE log streaming, fleet/workspace lifecycle and port management, Git identity and global settings editors, mobile-friendly navigation, and Dark/Light/System themes.
 - Composed Go and Bun/JS `Justfile` recipes (`setup`, `fmt`, `lint`, `test`, `cover`, `build`, `dev-web`) and Bun CI/release/Dependabot integration.
 - `dotdev expose` command (`<port...>`, `list`, `stop [--all]`) and declarative `network.ports` in `.dotdev.yml` for loopback-only (`127.0.0.1`) port forwarding, started on `dotdev start`/`rebuild` (fails if binding fails), stopped on `stop`/`delete`, and displayed in `dotdev list` and `dotdev status`.
@@ -30,6 +31,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Generated local SSH `allowed_signers` for commit signature verification.
 - Aligned docs, starter `.dotdev.yml`, `docker/openshell-agent.Dockerfile`, and `docker/AGENT_CONTEXT.md` (`copilot`, `antigravity`, `mergeDefaultAllowHosts`, `registry.npmjs.org`, `gateway.toml` paths, and legacy config keys).
 - Moved architecture documentation from `DESIGN.md` to `docs/explanation/architecture.md`.
+
+### Removed
+
+- Completed `docs/specs/web-mission-control.md` implementation spec.
 
 ## [0.2.2] - 2026-12-30
 

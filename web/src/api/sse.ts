@@ -1,5 +1,13 @@
 import { ApiError, triggerUnauthorized } from "./client";
-import type { ActionResult, ApiErrorPayload, LogLevel, LogSource, WorkspaceAction } from "./types";
+import type {
+  ActionResult,
+  AgentFleetEvent,
+  ApiErrorPayload,
+  LogLevel,
+  LogSource,
+  NormalizedAgentEvent,
+  WorkspaceAction,
+} from "./types";
 
 export interface StreamActionCallbacks {
   onLog: (line: string) => void;
@@ -12,10 +20,7 @@ interface ParsedSseEvent {
   data: string;
 }
 
-function parseSseFrames(
-  buffer: string,
-  onEvent: (evt: ParsedSseEvent) => void,
-): string {
+function parseSseFrames(buffer: string, onEvent: (evt: ParsedSseEvent) => void): string {
   const normalized = buffer.replace(/\r\n/g, "\n");
   const frames = normalized.split("\n\n");
   const remainder = frames.pop() ?? "";
@@ -133,14 +138,11 @@ export async function streamWorkspaceAction(
         callbacks.onDone({
           ok,
           status: typeof parsed.status === "string" ? parsed.status : ok ? "ok" : "error",
-          message:
-            typeof parsed.message === "string" ? parsed.message : `${action} completed`,
+          message: typeof parsed.message === "string" ? parsed.message : `${action} completed`,
         });
       } else if (evt.event === "error") {
         settled = true;
-        callbacks.onError(
-          typeof parsed.error === "string" ? parsed.error : "Action failed",
-        );
+        callbacks.onError(typeof parsed.error === "string" ? parsed.error : "Action failed");
       }
     } catch {
       if (evt.event === "log" || evt.event === "message") {
@@ -256,6 +258,138 @@ export function subscribeLogStream(
       handlers.onError("Log stream closed by server");
     } else if (source.readyState === EventSource.CONNECTING) {
       handlers.onError("Connection lost — reconnecting...");
+    }
+  });
+
+  return () => {
+    source.close();
+  };
+}
+
+export interface AgentSessionStreamHandlers {
+  onOpen?: () => void;
+  onEvent: (event: NormalizedAgentEvent) => void;
+  onError?: (message: string, reconnecting: boolean) => void;
+}
+
+export function buildAgentSessionStreamUrl(
+  workspace: string,
+  sessionId: string,
+  afterSeq?: number,
+): string {
+  const base = `/api/workspaces/${encodeURIComponent(workspace)}/agents/sessions/${encodeURIComponent(sessionId)}/stream`;
+  if (afterSeq !== undefined && afterSeq > 0) {
+    return `${base}?afterSeq=${encodeURIComponent(String(afterSeq))}`;
+  }
+  return base;
+}
+
+export function subscribeAgentSessionStream(
+  workspace: string,
+  sessionId: string,
+  handlers: AgentSessionStreamHandlers,
+  afterSeq?: number,
+): () => void {
+  if (typeof EventSource === "undefined") {
+    return () => {};
+  }
+
+  const url = buildAgentSessionStreamUrl(workspace, sessionId, afterSeq);
+  const source = new EventSource(url);
+
+  source.addEventListener("open", () => {
+    handlers.onOpen?.();
+  });
+
+  source.addEventListener("event", (raw: Event) => {
+    const messageEvent = raw as MessageEvent<string>;
+    if (typeof messageEvent.data !== "string" || messageEvent.data.length === 0) {
+      return;
+    }
+    try {
+      const parsed = JSON.parse(messageEvent.data) as NormalizedAgentEvent;
+      if (parsed && typeof parsed.type === "string") {
+        handlers.onEvent(parsed);
+      }
+    } catch {
+      // Ignore malformed SSE payloads.
+    }
+  });
+
+  source.addEventListener("error", (raw: Event) => {
+    const messageEvent = raw as MessageEvent<string>;
+    if (typeof messageEvent.data === "string" && messageEvent.data.length > 0) {
+      try {
+        const parsed = JSON.parse(messageEvent.data) as { error?: string };
+        handlers.onError?.(parsed.error ?? "Agent stream error", false);
+        return;
+      } catch {
+        handlers.onError?.(messageEvent.data, false);
+        return;
+      }
+    }
+
+    if (source.readyState === EventSource.CLOSED) {
+      handlers.onError?.("Session stream closed by server", false);
+    } else if (source.readyState === EventSource.CONNECTING) {
+      handlers.onError?.("Connection lost — reconnecting…", true);
+    }
+  });
+
+  return () => {
+    source.close();
+  };
+}
+
+export interface AgentFleetStreamHandlers {
+  onOpen?: () => void;
+  onFleet: (event: AgentFleetEvent) => void;
+  onError?: (message: string, reconnecting: boolean) => void;
+}
+
+export function subscribeAgentFleetStream(handlers: AgentFleetStreamHandlers): () => void {
+  if (typeof EventSource === "undefined") {
+    return () => {};
+  }
+
+  const source = new EventSource("/api/agents/stream");
+
+  source.addEventListener("open", () => {
+    handlers.onOpen?.();
+  });
+
+  source.addEventListener("fleet", (raw: Event) => {
+    const messageEvent = raw as MessageEvent<string>;
+    if (typeof messageEvent.data !== "string" || messageEvent.data.length === 0) {
+      return;
+    }
+    try {
+      const parsed = JSON.parse(messageEvent.data) as AgentFleetEvent;
+      if (parsed && typeof parsed.type === "string") {
+        handlers.onFleet(parsed);
+      }
+    } catch {
+      // Ignore malformed fleet SSE payloads.
+    }
+  });
+
+  source.addEventListener("error", (raw: Event) => {
+    const messageEvent = raw as MessageEvent<string>;
+    if (typeof messageEvent.data === "string" && messageEvent.data.length > 0) {
+      try {
+        const parsed = JSON.parse(messageEvent.data) as { error?: string };
+        handlers.onError?.(parsed.error ?? "Fleet stream error", false);
+        return;
+      } catch {
+        handlers.onError?.(messageEvent.data, false);
+        return;
+      }
+    }
+
+    if (source.readyState === EventSource.CLOSED) {
+      handlers.onError?.("Agent fleet stream closed", false);
+    } else if (source.readyState === EventSource.CONNECTING) {
+      handlers.onError?.("Reconnecting to agent fleet…", true);
     }
   });
 

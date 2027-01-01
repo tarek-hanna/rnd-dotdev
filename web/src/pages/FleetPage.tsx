@@ -1,5 +1,6 @@
 import {
   Activity,
+  Bot,
   ChevronRight,
   Code,
   ExternalLink,
@@ -14,9 +15,11 @@ import {
   Square,
   Terminal,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "../api/client";
+import { subscribeAgentFleetStream } from "../api/sse";
 import type {
+  AgentSessionSummary,
   EditorTarget,
   SystemInfoResponse,
   WorkspaceAction,
@@ -29,6 +32,7 @@ import { useAuth } from "../context/AuthContext";
 import { useRouter } from "../context/RouterContext";
 import { useToast } from "../context/ToastContext";
 import { useClientCapabilities } from "../hooks/useClientCapabilities";
+import { isAttentionStatus } from "../utils/agentFormat";
 
 function isRunningStatus(status: string): boolean {
   const normalized = status.trim().toLowerCase();
@@ -42,6 +46,7 @@ export function FleetPage() {
   const capabilities = useClientCapabilities(Boolean(auth?.hostCapabilities.editors));
 
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
+  const [agentSessions, setAgentSessions] = useState<AgentSessionSummary[]>([]);
   const [sysInfo, setSysInfo] = useState<SystemInfoResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [refreshing, setRefreshing] = useState<boolean>(false);
@@ -66,12 +71,16 @@ export function FleetPage() {
     }
     setError("");
     try {
-      const [wsRes, infoRes] = await Promise.all([
+      const [wsRes, infoRes, agentsRes] = await Promise.all([
         api.listWorkspaces(),
         api.getSystemInfo(),
+        api
+          .listAgentSessions({ archived: false })
+          .catch(() => ({ sessions: [] as AgentSessionSummary[], pendingAttentionCount: 0 })),
       ]);
       setWorkspaces(wsRes.workspaces ?? []);
       setSysInfo(infoRes);
+      setAgentSessions((agentsRes.sessions ?? []).filter((s) => s.status !== "archived"));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load fleet status");
     } finally {
@@ -83,6 +92,37 @@ export function FleetPage() {
   useEffect(() => {
     void loadData(false);
   }, [loadData]);
+
+  useEffect(() => {
+    return subscribeAgentFleetStream({
+      onFleet: () => {
+        void api
+          .listAgentSessions({ archived: false })
+          .then((res) =>
+            setAgentSessions((res.sessions ?? []).filter((s) => s.status !== "archived")),
+          )
+          .catch(() => {
+            // Non-blocking refresh.
+          });
+      },
+    });
+  }, []);
+
+  const agentsByWorkspace = useMemo(() => {
+    const map = new Map<string, { total: number; working: number; attention: number }>();
+    for (const session of agentSessions) {
+      const current = map.get(session.workspace) ?? { total: 0, working: 0, attention: 0 };
+      current.total += 1;
+      if (session.status === "working" || session.status === "starting") {
+        current.working += 1;
+      }
+      if (isAttentionStatus(session.status)) {
+        current.attention += 1;
+      }
+      map.set(session.workspace, current);
+    }
+    return map;
+  }, [agentSessions]);
 
   const runningCount = workspaces.filter((ws) => isRunningStatus(ws.status)).length;
   const passedChecks = sysInfo ? sysInfo.doctorChecks.filter((check) => check.ok).length : 0;
@@ -128,10 +168,7 @@ export function FleetPage() {
       const result = await api.stopAllWorkspaces();
       const count = result.stopped.length;
       if (result.errors && result.errors.length > 0) {
-        pushToast(
-          `Stopped ${count} workspace(s) with ${result.errors.length} error(s)`,
-          "error",
-        );
+        pushToast(`Stopped ${count} workspace(s) with ${result.errors.length} error(s)`, "error");
       } else {
         pushToast(
           count > 0 ? `Stopped ${count} workspace(s)` : "No running workspaces to stop",
@@ -247,6 +284,7 @@ export function FleetPage() {
           {workspaces.map((ws) => {
             const running = isRunningStatus(ws.status);
             const busy = busyWorkspace === ws.name;
+            const wsAgents = agentsByWorkspace.get(ws.name);
 
             return (
               <article
@@ -283,6 +321,32 @@ export function FleetPage() {
                       {ws.path}
                     </div>
                   </div>
+
+                  {/* Live Agent Status Pill */}
+                  {wsAgents && wsAgents.total > 0 ? (
+                    <div className="mt-3">
+                      <button
+                        type="button"
+                        onClick={() => navigate(`/agents?workspace=${encodeURIComponent(ws.name)}`)}
+                        className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
+                          wsAgents.attention > 0
+                            ? "border-amber-500/40 bg-amber-500/12 text-amber-800 hover:bg-amber-500/20 dark:text-amber-200"
+                            : wsAgents.working > 0
+                              ? "border-sky-500/35 bg-sky-500/10 text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
+                              : "border-zinc-200 bg-zinc-50 text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-zinc-200"
+                        }`}
+                      >
+                        <Bot className="h-3 w-3 shrink-0" />
+                        <span>
+                          {wsAgents.attention > 0
+                            ? `${wsAgents.attention} needs approval`
+                            : wsAgents.working > 0
+                              ? `${wsAgents.working} working`
+                              : `${wsAgents.total} active agent${wsAgents.total === 1 ? "" : "s"}`}
+                        </span>
+                      </button>
+                    </div>
+                  ) : null}
 
                   {/* Ports & Remotes */}
                   {ws.ports.length > 0 || ws.remotes.length > 0 ? (

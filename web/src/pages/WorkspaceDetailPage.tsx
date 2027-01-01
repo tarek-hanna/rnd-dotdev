@@ -1,5 +1,7 @@
 import {
   ArrowLeft,
+  Bot,
+  ChevronRight,
   Code,
   Copy,
   ExternalLink,
@@ -21,13 +23,30 @@ import {
 } from "lucide-react";
 import { type FormEvent, useCallback, useEffect, useState } from "react";
 import { api } from "../api/client";
-import type { EditorTarget, WorkspaceAction, WorkspaceDetail } from "../api/types";
+import type {
+  AgentKind,
+  AgentMetricsSummary,
+  AgentSessionDetail,
+  AgentSessionSummary,
+  EditorTarget,
+  WorkspaceAction,
+  WorkspaceDetail,
+} from "../api/types";
 import { ActionOutputModal } from "../components/ActionOutputModal";
+import { AgentBadge, AgentStatusBadge } from "../components/AgentBadge";
+import { LaunchAgentModal } from "../components/LaunchAgentModal";
 import { StatusBadge } from "../components/StatusBadge";
 import { useAuth } from "../context/AuthContext";
 import { useRouter } from "../context/RouterContext";
 import { useToast } from "../context/ToastContext";
 import { useClientCapabilities } from "../hooks/useClientCapabilities";
+import {
+  AGENT_KINDS,
+  AGENT_META,
+  formatCost,
+  formatRelativeTime,
+  formatTokens,
+} from "../utils/agentFormat";
 
 interface WorkspaceDetailPageProps {
   workspaceName: string;
@@ -54,14 +73,28 @@ export function WorkspaceDetailPage({ workspaceName }: WorkspaceDetailPageProps)
   const [stoppingPort, setStoppingPort] = useState<number | "all" | null>(null);
 
   const [streamAction, setStreamAction] = useState<WorkspaceAction | null>(null);
+  const [agentSessions, setAgentSessions] = useState<AgentSessionSummary[]>([]);
+  const [agentMetrics, setAgentMetrics] = useState<AgentMetricsSummary | null>(null);
+  const [launchAgentModal, setLaunchAgentModal] = useState<{
+    open: boolean;
+    agent: AgentKind;
+  }>({ open: false, agent: "opencode" });
 
   const readOnly = Boolean(auth?.readOnly);
 
   const loadWorkspace = useCallback(async () => {
     setError("");
     try {
-      const data = await api.getWorkspace(workspaceName);
+      const [data, sessionsRes, metricsRes] = await Promise.all([
+        api.getWorkspace(workspaceName),
+        api
+          .listWorkspaceAgentSessions(workspaceName)
+          .catch(() => ({ sessions: [] as AgentSessionSummary[], pendingAttentionCount: 0 })),
+        api.getAgentMetrics({ workspace: workspaceName, days: 30 }).catch(() => null),
+      ]);
       setDetail(data);
+      setAgentSessions(sessionsRes.sessions ?? []);
+      setAgentMetrics(metricsRes);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load workspace details");
     } finally {
@@ -297,6 +330,92 @@ export function WorkspaceDetailPage({ workspaceName }: WorkspaceDetailPageProps)
         </div>
       </div>
 
+      {/* Agent Sessions & History Panel */}
+      <section className="rounded-2xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-zinc-900/75">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex flex-wrap items-center gap-2">
+            <Bot className="h-4 w-4 text-sky-500" />
+            <h2 className="text-sm font-semibold">Agent Sessions &amp; History</h2>
+            {agentMetrics && (agentMetrics.totalSessions > 0 || agentMetrics.totalTurns > 0) ? (
+              <span className="rounded-full bg-zinc-100 px-2 py-0.5 font-mono text-[11px] text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
+                30d: {formatTokens(agentMetrics.inputTokens + agentMetrics.outputTokens)} tok ·{" "}
+                {formatCost(agentMetrics.costUsd, agentMetrics.costReported)}
+              </span>
+            ) : null}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {!readOnly
+              ? AGENT_KINDS.map((kind) => (
+                  <button
+                    key={kind}
+                    type="button"
+                    onClick={() => setLaunchAgentModal({ open: true, agent: kind })}
+                    className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition ${AGENT_META[kind].buttonClass}`}
+                  >
+                    <Plus className="h-3 w-3" />
+                    {AGENT_META[kind].label}
+                  </button>
+                ))
+              : null}
+            <button
+              type="button"
+              onClick={() => navigate(`/agents?workspace=${encodeURIComponent(detail.name)}`)}
+              className="text-xs font-medium text-sky-600 hover:underline sm:ml-2 dark:text-sky-400"
+            >
+              View in Agents →
+            </button>
+          </div>
+        </div>
+
+        {agentSessions.length === 0 ? (
+          <p className="mt-3 text-xs text-zinc-500 dark:text-zinc-400">
+            No ACP agent sessions recorded for this workspace yet.
+          </p>
+        ) : (
+          <div className="mt-3 divide-y divide-zinc-100 overflow-hidden rounded-xl border border-zinc-200 dark:divide-zinc-800 dark:border-zinc-800">
+            {agentSessions.map((session) => {
+              const totalTok = session.metrics.inputTokens + session.metrics.outputTokens;
+              return (
+                <button
+                  key={session.id}
+                  type="button"
+                  onClick={() =>
+                    navigate(
+                      `/workspaces/${encodeURIComponent(detail.name)}/agents/${encodeURIComponent(session.id)}`,
+                    )
+                  }
+                  className="flex w-full flex-col gap-2 px-3.5 py-3 text-left transition hover:bg-zinc-50 sm:flex-row sm:items-center sm:justify-between dark:hover:bg-zinc-800/50"
+                >
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <AgentBadge agent={session.agent} />
+                      <AgentStatusBadge status={session.status} />
+                      <span className="truncate text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                        {session.title || "Untitled session"}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
+                      <span className="truncate">{session.workdir}</span>
+                      <span>·</span>
+                      <span>{formatRelativeTime(session.updatedAt)}</span>
+                    </div>
+                  </div>
+
+                  <div className="flex shrink-0 items-center gap-2 font-mono text-[11px] text-zinc-600 dark:text-zinc-300">
+                    <span>
+                      {formatTokens(totalTok)} tok ·{" "}
+                      {formatCost(session.metrics.costUsd, session.metrics.costReported)}
+                    </span>
+                    <ChevronRight className="h-3.5 w-3.5 text-zinc-400" />
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
       {/* Interactive Ports Panel */}
       <section className="rounded-2xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-zinc-900/75">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -344,9 +463,7 @@ export function WorkspaceDetailPage({ workspaceName }: WorkspaceDetailPageProps)
                       127.0.0.1:{port.hostPort}
                     </span>
                   )}
-                  <span className="font-mono text-zinc-500">
-                    sandbox :{port.sandboxPort}
-                  </span>
+                  <span className="font-mono text-zinc-500">sandbox :{port.sandboxPort}</span>
                   <span className="rounded-md bg-zinc-100 px-1.5 py-0.5 text-[11px] text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400">
                     {port.source || "manual"}
                   </span>
@@ -662,6 +779,20 @@ export function WorkspaceDetailPage({ workspaceName }: WorkspaceDetailPageProps)
         action={streamAction}
         onClose={() => setStreamAction(null)}
         onCompleted={() => void loadWorkspace()}
+      />
+
+      <LaunchAgentModal
+        open={launchAgentModal.open}
+        onClose={() => setLaunchAgentModal((prev) => ({ ...prev, open: false }))}
+        workspaces={[detail]}
+        initialWorkspace={detail.name}
+        initialAgent={launchAgentModal.agent}
+        onCreated={(created: AgentSessionDetail) => {
+          setLaunchAgentModal((prev) => ({ ...prev, open: false }));
+          navigate(
+            `/workspaces/${encodeURIComponent(created.workspace)}/agents/${encodeURIComponent(created.id)}`,
+          );
+        }}
       />
     </div>
   );

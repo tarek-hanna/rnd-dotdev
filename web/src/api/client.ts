@@ -1,9 +1,23 @@
 import type {
   ActionResult,
+  AgentConfigUpdateRequest,
+  AgentElicitationRequest,
+  AgentMetricsSummary,
+  AgentPermissionRequest,
+  AgentPromptRequest,
+  AgentPromptResponse,
+  AgentSessionDetail,
+  AgentSessionDiffResponse,
+  AgentSessionMetrics,
+  AgentSessionSummary,
+  AgentSessionsResponse,
   ApiErrorPayload,
   AuthMeResponse,
+  CreateAgentSessionRequest,
   DoctorResponse,
   EditorTarget,
+  GetAgentMetricsParams,
+  ListAgentSessionsParams,
   OkResponse,
   PairCodeResponse,
   PairResponse,
@@ -138,6 +152,68 @@ function normalizeSettings(settings: SettingsResponse): SettingsResponse {
   };
 }
 
+function normalizeAgentMetrics(metrics?: Partial<AgentSessionMetrics>): AgentSessionMetrics {
+  return {
+    turns: metrics?.turns ?? 0,
+    inputTokens: metrics?.inputTokens ?? 0,
+    outputTokens: metrics?.outputTokens ?? 0,
+    cachedReadTokens: metrics?.cachedReadTokens ?? 0,
+    reasoningTokens: metrics?.reasoningTokens ?? 0,
+    contextUsed: metrics?.contextUsed ?? 0,
+    contextLimit: metrics?.contextLimit ?? 0,
+    costUsd: metrics?.costUsd ?? 0,
+    costReported: metrics?.costReported ?? false,
+    durationMs: metrics?.durationMs ?? 0,
+    toolCalls: metrics?.toolCalls ?? 0,
+    toolErrors: metrics?.toolErrors ?? 0,
+    toolCounts: metrics?.toolCounts ?? undefined,
+  };
+}
+
+function normalizeAgentSessionSummary(session: AgentSessionSummary): AgentSessionSummary {
+  return {
+    ...session,
+    supportsSteering: session.supportsSteering ?? false,
+    pendingApprovals: session.pendingApprovals ?? 0,
+    pendingElicitations: session.pendingElicitations ?? 0,
+    metrics: normalizeAgentMetrics(session.metrics),
+  };
+}
+
+function normalizeAgentSessionDetail(detail: AgentSessionDetail): AgentSessionDetail {
+  return {
+    ...detail,
+    supportsSteering: detail.supportsSteering ?? false,
+    pendingApprovals: detail.pendingApprovals ?? 0,
+    metrics: normalizeAgentMetrics(detail.metrics),
+    events: detail.events ?? [],
+    pendingPermissions: detail.pendingPermissions ?? [],
+    pendingElicitations: Array.isArray(detail.pendingElicitations)
+      ? detail.pendingElicitations
+      : [],
+    configOptions: detail.configOptions ?? [],
+  };
+}
+
+function normalizeAgentMetricsSummary(summary: AgentMetricsSummary): AgentMetricsSummary {
+  return {
+    days: summary.days ?? 0,
+    totalSessions: summary.totalSessions ?? 0,
+    totalTurns: summary.totalTurns ?? 0,
+    inputTokens: summary.inputTokens ?? 0,
+    outputTokens: summary.outputTokens ?? 0,
+    cachedReadTokens: summary.cachedReadTokens ?? 0,
+    reasoningTokens: summary.reasoningTokens ?? 0,
+    costUsd: summary.costUsd ?? 0,
+    costReported: summary.costReported ?? false,
+    durationMs: summary.durationMs ?? 0,
+    toolCalls: summary.toolCalls ?? 0,
+    toolErrors: summary.toolErrors ?? 0,
+    byAgent: summary.byAgent ?? {},
+    byWorkspace: summary.byWorkspace ?? {},
+  };
+}
+
 export const api = {
   // Auth
   getAuthMe(signal?: AbortSignal): Promise<AuthMeResponse> {
@@ -181,12 +257,9 @@ export const api = {
   },
 
   revokeSession(id: string): Promise<RevokeSessionResponse> {
-    return apiRequest<RevokeSessionResponse>(
-      `/api/auth/sessions/${encodeURIComponent(id)}`,
-      {
-        method: "DELETE",
-      },
-    );
+    return apiRequest<RevokeSessionResponse>(`/api/auth/sessions/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
   },
 
   // System
@@ -235,12 +308,9 @@ export const api = {
   },
 
   runWorkspaceAction(name: string, action: WorkspaceAction): Promise<ActionResult> {
-    return apiRequest<ActionResult>(
-      `/api/workspaces/${encodeURIComponent(name)}/${action}`,
-      {
-        method: "POST",
-      },
-    );
+    return apiRequest<ActionResult>(`/api/workspaces/${encodeURIComponent(name)}/${action}`, {
+      method: "POST",
+    });
   },
 
   openWorkspaceEditor(name: string, target: EditorTarget): Promise<ActionResult> {
@@ -331,5 +401,188 @@ export const api = {
       },
     );
     return normalizeSettings(res);
+  },
+
+  // ACP Agents
+  async listAgentSessions(
+    params: ListAgentSessionsParams = {},
+    signal?: AbortSignal,
+  ): Promise<AgentSessionsResponse> {
+    const search = new URLSearchParams();
+    if (params.workspace) {
+      search.set("workspace", params.workspace);
+    }
+    if (params.agent) {
+      search.set("agent", params.agent);
+    }
+    if (params.status) {
+      search.set("status", params.status);
+    }
+    if (params.archived !== undefined) {
+      search.set("archived", String(params.archived));
+    }
+    const qs = search.toString();
+    const res = await apiRequest<AgentSessionsResponse>(
+      qs ? `/api/agents/sessions?${qs}` : "/api/agents/sessions",
+      { signal },
+    );
+    return {
+      sessions: (res.sessions ?? []).map(normalizeAgentSessionSummary),
+      pendingAttentionCount: res.pendingAttentionCount ?? 0,
+    };
+  },
+
+  async getAgentMetrics(
+    params: GetAgentMetricsParams = {},
+    signal?: AbortSignal,
+  ): Promise<AgentMetricsSummary> {
+    const search = new URLSearchParams();
+    if (params.workspace) {
+      search.set("workspace", params.workspace);
+    }
+    if (params.agent) {
+      search.set("agent", params.agent);
+    }
+    if (params.days !== undefined) {
+      search.set("days", String(params.days));
+    }
+    const qs = search.toString();
+    const res = await apiRequest<AgentMetricsSummary>(
+      qs ? `/api/agents/metrics?${qs}` : "/api/agents/metrics",
+      { signal },
+    );
+    return normalizeAgentMetricsSummary(res);
+  },
+
+  async listWorkspaceAgentSessions(
+    workspace: string,
+    signal?: AbortSignal,
+  ): Promise<AgentSessionsResponse> {
+    const res = await apiRequest<AgentSessionsResponse>(
+      `/api/workspaces/${encodeURIComponent(workspace)}/agents/sessions`,
+      { signal },
+    );
+    return {
+      sessions: (res.sessions ?? []).map(normalizeAgentSessionSummary),
+      pendingAttentionCount: res.pendingAttentionCount ?? 0,
+    };
+  },
+
+  async createAgentSession(
+    workspace: string,
+    payload: CreateAgentSessionRequest,
+  ): Promise<AgentSessionDetail> {
+    const res = await apiRequest<AgentSessionDetail>(
+      `/api/workspaces/${encodeURIComponent(workspace)}/agents/sessions`,
+      {
+        method: "POST",
+        body: payload,
+      },
+    );
+    return normalizeAgentSessionDetail(res);
+  },
+
+  async getAgentSession(
+    workspace: string,
+    id: string,
+    afterSeq = 0,
+    signal?: AbortSignal,
+  ): Promise<AgentSessionDetail> {
+    const search = new URLSearchParams();
+    if (afterSeq > 0) {
+      search.set("afterSeq", String(afterSeq));
+    }
+    const qs = search.toString();
+    const base = `/api/workspaces/${encodeURIComponent(workspace)}/agents/sessions/${encodeURIComponent(id)}`;
+    const res = await apiRequest<AgentSessionDetail>(qs ? `${base}?${qs}` : base, { signal });
+    return normalizeAgentSessionDetail(res);
+  },
+
+  sendAgentPrompt(
+    workspace: string,
+    id: string,
+    payload: AgentPromptRequest,
+  ): Promise<AgentPromptResponse> {
+    return apiRequest<AgentPromptResponse>(
+      `/api/workspaces/${encodeURIComponent(workspace)}/agents/sessions/${encodeURIComponent(id)}/prompt`,
+      {
+        method: "POST",
+        body: payload,
+      },
+    );
+  },
+
+  resolveAgentPermission(
+    workspace: string,
+    id: string,
+    reqId: string,
+    payload: AgentPermissionRequest,
+  ): Promise<OkResponse> {
+    return apiRequest<OkResponse>(
+      `/api/workspaces/${encodeURIComponent(workspace)}/agents/sessions/${encodeURIComponent(id)}/permissions/${encodeURIComponent(reqId)}`,
+      {
+        method: "POST",
+        body: payload,
+      },
+    );
+  },
+
+  resolveAgentElicitation(
+    workspace: string,
+    id: string,
+    reqId: string,
+    payload: AgentElicitationRequest,
+  ): Promise<OkResponse> {
+    return apiRequest<OkResponse>(
+      `/api/workspaces/${encodeURIComponent(workspace)}/agents/sessions/${encodeURIComponent(id)}/elicitations/${encodeURIComponent(reqId)}`,
+      {
+        method: "POST",
+        body: payload,
+      },
+    );
+  },
+
+  cancelAgentTurn(workspace: string, id: string): Promise<OkResponse> {
+    return apiRequest<OkResponse>(
+      `/api/workspaces/${encodeURIComponent(workspace)}/agents/sessions/${encodeURIComponent(id)}/cancel`,
+      {
+        method: "POST",
+      },
+    );
+  },
+
+  async updateAgentConfig(
+    workspace: string,
+    id: string,
+    payload: AgentConfigUpdateRequest,
+  ): Promise<AgentSessionDetail> {
+    const res = await apiRequest<AgentSessionDetail>(
+      `/api/workspaces/${encodeURIComponent(workspace)}/agents/sessions/${encodeURIComponent(id)}/config`,
+      {
+        method: "PATCH",
+        body: payload,
+      },
+    );
+    return normalizeAgentSessionDetail(res);
+  },
+
+  getAgentSessionDiff(
+    workspace: string,
+    id: string,
+    signal?: AbortSignal,
+  ): Promise<AgentSessionDiffResponse> {
+    return apiRequest<AgentSessionDiffResponse>(
+      `/api/workspaces/${encodeURIComponent(workspace)}/agents/sessions/${encodeURIComponent(id)}/diff`,
+      { signal },
+    );
+  },
+
+  deleteAgentSession(workspace: string, id: string, purge = false): Promise<OkResponse> {
+    return apiRequest<OkResponse>(
+      `/api/workspaces/${encodeURIComponent(workspace)}/agents/sessions/${encodeURIComponent(id)}?purge=${purge ? "true" : "false"}`,
+      {
+        method: "DELETE",
+      },
+    );
   },
 };
