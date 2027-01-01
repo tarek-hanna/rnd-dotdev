@@ -385,9 +385,12 @@ func newStatusCmd() *cobra.Command {
 			fmt.Fprintf(out, "Gateway:   %s\n", gwState)
 			fmt.Fprintf(out, "Sandbox:   %s (%s)\n", ws.WSCfg.SandboxName, sbState)
 			fmt.Fprintf(out, "Image:     %s\n", ws.WSCfg.Image)
-			fmt.Fprintf(out, "Volumes:   %s -> %s, %s -> %s\n", ws.WSCfg.ProjectsVolume, openshell.DefaultProjectsDir, ws.WSCfg.ConfigVolume, openshell.DefaultConfigDir)
+			writeStatusSection(out, "Volumes:", []string{
+				fmt.Sprintf("%s -> %s", ws.WSCfg.ProjectsVolume, openshell.DefaultProjectsDir),
+				fmt.Sprintf("%s -> %s", ws.WSCfg.ConfigVolume, openshell.DefaultConfigDir),
+			})
 			if creds := sortedCredNames(ws.WSCfg.Creds); len(creds) > 0 {
-				fmt.Fprintf(out, "Creds:     %s\n", strings.Join(creds, ", "))
+				writeStatusSection(out, "Creds:", creds)
 			} else {
 				fmt.Fprintf(out, "Creds:     (none)\n")
 			}
@@ -396,20 +399,58 @@ func newStatusCmd() *cobra.Command {
 			} else {
 				fmt.Fprintf(out, "Signing:   (not configured)\n")
 			}
-			prefix := ws.Name + ":"
-			for key, r := range ws.GlobCfg.Remotes {
-				if strings.HasPrefix(key, prefix) {
-					fmt.Fprintf(out, "Remote:    %s -> %s (127.0.0.1:%d)\n", r.Name, r.URL, r.Port)
-				}
+			if remotes := workspaceRemoteLines(ws.GlobCfg, ws.Name); len(remotes) > 0 {
+				writeStatusSection(out, "Remotes:", remotes)
 			}
-			for _, f := range workspaceForwards(ws.GlobCfg, ws.Name) {
-				fmt.Fprintf(out, "Port:      127.0.0.1:%d -> %d (%s)\n", f.HostPort, f.SandboxPort, f.Source)
+			if fwds := workspaceForwards(ws.GlobCfg, ws.Name); len(fwds) > 0 {
+				portLines := make([]string, 0, len(fwds))
+				for _, f := range fwds {
+					portLines = append(portLines, fmt.Sprintf("127.0.0.1:%d -> %d (%s)", f.HostPort, f.SandboxPort, f.Source))
+				}
+				writeStatusSection(out, "Ports:", portLines)
 			}
 			return nil
 		},
 	}
 	cmd.Flags().StringVarP(&nameFlag, "workspace", "w", "", "Workspace name")
 	return cmd
+}
+
+func writeStatusSection(out interface{ Write([]byte) (int, error) }, header string, items []string) {
+	fmt.Fprintln(out, header)
+	for _, item := range items {
+		fmt.Fprintf(out, "  - %s\n", item)
+	}
+}
+
+func workspaceRemoteLines(globCfg *openshell.Config, wsName string) []string {
+	if globCfg == nil || len(globCfg.Remotes) == 0 {
+		return nil
+	}
+	prefix := wsName + ":"
+	keys := make([]string, 0)
+	for k := range globCfg.Remotes {
+		if strings.HasPrefix(k, prefix) {
+			keys = append(keys, k)
+		}
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	// Keep ordering deterministic.
+	for i := 0; i < len(keys); i++ {
+		for j := i + 1; j < len(keys); j++ {
+			if keys[j] < keys[i] {
+				keys[i], keys[j] = keys[j], keys[i]
+			}
+		}
+	}
+	lines := make([]string, 0, len(keys))
+	for _, k := range keys {
+		r := globCfg.Remotes[k]
+		lines = append(lines, fmt.Sprintf("%s -> %s (127.0.0.1:%d)", r.Name, r.URL, r.Port))
+	}
+	return lines
 }
 
 func newLsCmd() *cobra.Command {

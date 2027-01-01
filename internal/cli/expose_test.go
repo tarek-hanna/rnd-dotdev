@@ -44,3 +44,27 @@ func TestExposeNoArgsShowsHelpAndUsageError(t *testing.T) {
 		t.Fatalf("expected help output, got: %q", buf.String())
 	}
 }
+
+func TestWriteStatusSectionAndRemotes(t *testing.T) {
+	var buf bytes.Buffer
+	writeStatusSection(&buf, "Ports:", []string{
+		"127.0.0.1:4200 -> 4200 (config)",
+		"127.0.0.1:6060 -> 3000 (ad-hoc)",
+	})
+	want := "Ports:\n  - 127.0.0.1:4200 -> 4200 (config)\n  - 127.0.0.1:6060 -> 3000 (ad-hoc)\n"
+	if buf.String() != want {
+		t.Fatalf("got %q, want %q", buf.String(), want)
+	}
+
+	cfg := &openshell.Config{
+		Remotes: map[string]openshell.RemoteEntry{
+			"app:z": {Name: "z", URL: "https://z.ts.net", Port: 9000},
+			"app:a": {Name: "a", URL: "https://a.ts.net", Port: 4096},
+			"oth:x": {Name: "x", URL: "https://x.ts.net", Port: 8000},
+		},
+	}
+	lines := workspaceRemoteLines(cfg, "app")
+	if len(lines) != 2 || !strings.HasPrefix(lines[0], "a -> ") || !strings.HasPrefix(lines[1], "z -> ") {
+		t.Fatalf("unexpected remote lines: %v", lines)
+	}
+}
