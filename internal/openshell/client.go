@@ -672,23 +672,21 @@ func gatewayDropInFiles(gwCfgPath string) []string {
 		if entry.IsDir() {
 			continue
 		}
-		if strings.HasSuffix(entry.Name(), ".toml") {
-			files = append(files, filepath.Join(dropInDir, entry.Name()))
+		name := entry.Name()
+		if strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".toml") {
+			continue
 		}
+		files = append(files, filepath.Join(dropInDir, name))
 	}
 	sort.Strings(files)
 	return files
 }
 
-func gatewayTOMLPath() string {
-	home, _ := os.UserHomeDir()
-	candidates := gatewayTOMLPathsForOS(runtime.GOOS, isAppleSiliconMac(), os.Getenv("XDG_CONFIG_HOME"), home)
+func resolveGatewayTOMLPath(candidates []string) string {
 	for _, p := range candidates {
 		if info, err := os.Stat(p); err == nil && !info.IsDir() {
 			return p
 		}
-	}
-	for _, p := range candidates {
 		if len(gatewayDropInFiles(p)) > 0 {
 			return p
 		}
@@ -699,9 +697,17 @@ func gatewayTOMLPath() string {
 	return "/etc/openshell/gateway.toml"
 }
 
-func hasAllowDriverConfig(text string) bool {
-	hasSection := false
-	hasAllow := false
+func gatewayTOMLPath() string {
+	home, _ := os.UserHomeDir()
+	candidates := gatewayTOMLPathsForOS(runtime.GOOS, isAppleSiliconMac(), os.Getenv("XDG_CONFIG_HOME"), home)
+	return resolveGatewayTOMLPath(candidates)
+}
+
+// parseDockerAllowDriverConfig parses a single TOML file independently and returns
+// the effective boolean value of `allow_driver_config` within `[openshell.drivers.docker]`
+// (or dotted `openshell.drivers.docker.allow_driver_config`), plus whether it was set.
+func parseDockerAllowDriverConfig(text string) (val bool, set bool) {
+	currentTable := ""
 	for _, rawLine := range strings.Split(text, "\n") {
 		line := rawLine
 		if idx := strings.IndexByte(line, '#'); idx >= 0 {
@@ -711,17 +717,38 @@ func hasAllowDriverConfig(text string) bool {
 		if line == "" {
 			continue
 		}
-		if line == "[openshell.drivers.docker]" {
-			hasSection = true
+		if strings.HasPrefix(line, "[[") && strings.HasSuffix(line, "]]") {
+			currentTable = strings.TrimSpace(line[2 : len(line)-2])
 			continue
 		}
-		if key, val, ok := strings.Cut(line, "="); ok {
-			if strings.TrimSpace(key) == "allow_driver_config" && strings.TrimSpace(val) == "true" {
-				hasAllow = true
-			}
+		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+			currentTable = strings.TrimSpace(line[1 : len(line)-1])
+			continue
+		}
+		key, rawVal, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		key = strings.TrimSpace(key)
+		rawVal = strings.TrimSpace(rawVal)
+
+		isDockerAllowKey := (currentTable == "openshell.drivers.docker" && key == "allow_driver_config") ||
+			(currentTable == "" && key == "openshell.drivers.docker.allow_driver_config") ||
+			(currentTable == "openshell.drivers" && key == "docker.allow_driver_config") ||
+			(currentTable == "openshell" && key == "drivers.docker.allow_driver_config")
+		if !isDockerAllowKey {
+			continue
+		}
+		switch rawVal {
+		case "true":
+			val = true
+			set = true
+		case "false":
+			val = false
+			set = true
 		}
 	}
-	return hasSection && hasAllow
+	return val, set
 }
 
 func checkAllowDriverConfig(gwCfgPath string) (found bool, matchedPath string, unreadable bool) {
@@ -729,9 +756,9 @@ func checkAllowDriverConfig(gwCfgPath string) (found bool, matchedPath string, u
 	files = append(files, gwCfgPath)
 	files = append(files, gatewayDropInFiles(gwCfgPath)...)
 
-	var combined strings.Builder
 	anyReadable := false
-	lastReadable := gwCfgPath
+	effectiveVal := false
+	effectivePath := gwCfgPath
 
 	for _, p := range files {
 		data, err := os.ReadFile(p)
@@ -739,20 +766,17 @@ func checkAllowDriverConfig(gwCfgPath string) (found bool, matchedPath string, u
 			continue
 		}
 		anyReadable = true
-		lastReadable = p
-		text := string(data)
-		if hasAllowDriverConfig(text) {
-			return true, p, false
+		if val, set := parseDockerAllowDriverConfig(string(data)); set {
+			effectiveVal = val
+			effectivePath = p
 		}
-		combined.WriteString(text)
-		combined.WriteByte('\n')
 	}
 
 	if !anyReadable {
 		return false, gwCfgPath, true
 	}
-	if hasAllowDriverConfig(combined.String()) {
-		return true, lastReadable, false
+	if effectiveVal {
+		return true, effectivePath, false
 	}
 	return false, gwCfgPath, false
 }
