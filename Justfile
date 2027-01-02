@@ -1,18 +1,75 @@
 version := "0.1.0"
 commit := `git rev-parse --short HEAD 2>/dev/null || echo none`
-install_dir := env_var_or_default("INSTALL_DIR", env_var("HOME") + "/.local/bin")
-export PATH := "/workspace/config/bun/bin:" + env_var("PATH")
+home_dir := env_var("HOME")
+install_dir := env_var_or_default("INSTALL_DIR", home_dir + "/.local/bin")
+export PATH := "/workspace/config/bun/bin:" + home_dir + "/.bun/bin:" + home_dir + "/.local/go/bin:/usr/local/go/bin:" + env_var("PATH")
 
-# Download and tidy Go module dependencies
+# Download and tidy Go module dependencies (auto-installs Go into ~/.local/go if missing)
 setup-go:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if ! command -v go >/dev/null 2>&1; then
+        go_ver="$(awk '/^go / {print $2; exit}' go.mod)"
+        os="$(uname -s | tr '[:upper:]' '[:lower:]')"
+        case "$(uname -m)" in
+            x86_64|amd64) arch="amd64" ;;
+            arm64|aarch64) arch="arm64" ;;
+            *) echo "Unsupported architecture: $(uname -m)" >&2; exit 1 ;;
+        esac
+        case "$os" in
+            linux|darwin) ;;
+            *) echo "Unsupported OS for automatic Go install: $os" >&2; exit 1 ;;
+        esac
+        tarball="go${go_ver}.${os}-${arch}.tar.gz"
+        url="https://go.dev/dl/${tarball}"
+        sha_url="https://dl.google.com/go/${tarball}.sha256"
+        tmp="$(mktemp -t "${tarball}.XXXXXX")"
+        trap 'rm -f "$tmp"' EXIT
+        echo "Go not found in PATH; installing Go ${go_ver} (${os}/${arch}) into ${HOME}/.local/go..."
+        curl -fsSL "$url" -o "$tmp"
+        if expected_sha="$(curl -fsSL "$sha_url" 2>/dev/null | tr -d '[:space:]')" && [ "${#expected_sha}" -eq 64 ]; then
+            if command -v sha256sum >/dev/null 2>&1; then
+                actual_sha="$(sha256sum "$tmp" | awk '{print $1}')"
+            elif command -v shasum >/dev/null 2>&1; then
+                actual_sha="$(shasum -a 256 "$tmp" | awk '{print $1}')"
+            else
+                actual_sha=""
+            fi
+            if [ -n "$actual_sha" ] && [ "$actual_sha" != "$expected_sha" ]; then
+                echo "SHA-256 mismatch for ${tarball}: expected ${expected_sha}, got ${actual_sha}" >&2
+                exit 1
+            fi
+        fi
+        rm -rf "${HOME}/.local/go"
+        mkdir -p "${HOME}/.local"
+        tar -C "${HOME}/.local" -xzf "$tmp"
+    fi
     go mod download && go mod tidy
 
-# Install frontend dependencies in web/ (auto-installs Bun into /workspace/config/bun inside dotdev sandboxes)
+# Install frontend dependencies in web/ (auto-installs Bun into /workspace/config/bun in sandboxes or ~/.bun on hosts)
 setup-js:
-    @if ! command -v bun >/dev/null 2>&1 && [ -d /workspace/config ]; then \
-        curl -fsSL https://bun.sh/install | BUN_INSTALL=/workspace/config/bun bash; \
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if ! command -v bun >/dev/null 2>&1; then
+        if ! command -v unzip >/dev/null 2>&1; then
+            echo "unzip is required to install Bun (on Ubuntu/Debian: sudo apt-get install -y unzip)" >&2
+            exit 1
+        fi
+        if [ -d /workspace/config ]; then
+            bun_dir="/workspace/config/bun"
+        else
+            bun_dir="${HOME}/.bun"
+        fi
+        echo "Bun not found in PATH; installing Bun into ${bun_dir}..."
+        curl -fsSL https://bun.sh/install | BUN_INSTALL="$bun_dir" bash
     fi
-    cd web && if [ -f bun.lock ]; then bun install --frozen-lockfile; else bun install; fi
+    cd web
+    if [ -f bun.lock ]; then
+        bun install --frozen-lockfile
+    else
+        bun install
+    fi
+    touch node_modules
 
 # Install both Go and frontend dependencies
 setup: setup-go setup-js
@@ -73,11 +130,12 @@ cover-check: cover-go
 
 # Build the frontend bundle into internal/web/dist
 build-js:
-    @if [ ! -d web/node_modules ]; then just setup-js; fi
+    @if ! command -v bun >/dev/null 2>&1 || [ ! -d web/node_modules ] || [ web/package.json -nt web/node_modules ] || { [ -f web/bun.lock ] && [ web/bun.lock -nt web/node_modules ]; }; then just setup-js; fi
     cd web && bun run build
 
 # Build the dotdev Go binary with version metadata
 build-go:
+    @if ! command -v go >/dev/null 2>&1; then just setup-go; fi
     go build -ldflags "-X dotdev/internal/version.Version={{version}} -X dotdev/internal/version.Commit={{commit}}" -o dotdev ./cmd/dotdev
 
 # Build frontend assets and embed them into the dotdev binary

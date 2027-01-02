@@ -1,19 +1,19 @@
 # Contributing to dotdev
 
-Thank you for contributing to `dotdev`. Read [AGENTS.md](./AGENTS.md) for architecture details, package layout, and OpenShell gotchas on macOS.
+Thank you for contributing to `dotdev`. Read [AGENTS.md](./AGENTS.md) for architecture details, package layout, and OpenShell notes for macOS and Linux.
 
 ## Prerequisites
 
-- macOS (Apple Silicon `arm64` or Intel `amd64`)
-- Go `1.26+`
-- [Bun](https://bun.sh) (for building and testing the `web/` dashboard)
-- [`just`](https://github.com/casey/just)
-- Docker Desktop for Mac (for sandbox and image testing)
+- macOS (Apple Silicon `arm64` or Intel `amd64`) or Linux (Ubuntu/Debian `amd64` or `arm64`)
+- [`just`](https://github.com/casey/just) (plus `curl`, `tar`, and `unzip` if letting `just setup` bootstrap toolchains)
+- Go `1.26+` (auto-installed into `~/.local/go` by `just setup` if missing)
+- [Bun](https://bun.sh) (auto-installed into `~/.bun` on hosts or `/workspace/config/bun` inside sandboxes by `just setup` if missing)
+- Docker Desktop (macOS) or Docker Engine (Linux) for sandbox and image testing
 - Optional: `golangci-lint`, `go-test-coverage`, `semgrep`, `trivy`, and `markdownlint-cli2`
 
 ## Local Setup
 
-Clone the repository and install Go and frontend (`web/`) dependencies:
+Clone the repository and bootstrap Go and frontend (`web/`) toolchains and dependencies:
 
 ```bash
 git clone https://github.com/tarek-hanna/rnd-dotdev.git
