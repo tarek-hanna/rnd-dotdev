@@ -358,7 +358,7 @@ func TestCheckAllowDriverConfig(t *testing.T) {
 		}
 	})
 
-	t.Run("combined base section and drop-in setting", func(t *testing.T) {
+	t.Run("root-only drop-in does not inherit base docker table", func(t *testing.T) {
 		dir := t.TempDir()
 		gwPath := filepath.Join(dir, "gateway.toml")
 		if err := os.WriteFile(gwPath, []byte("[openshell.drivers.docker]\n"), 0o600); err != nil {
@@ -373,8 +373,79 @@ func TestCheckAllowDriverConfig(t *testing.T) {
 			t.Fatalf("write drop-in: %v", err)
 		}
 		found, matched, unreadable := checkAllowDriverConfig(gwPath)
-		if !found || matched != dropPath || unreadable {
-			t.Fatalf("got (%v, %q, %v), want (true, %q, false)", found, matched, unreadable, dropPath)
+		if found || matched != gwPath || unreadable {
+			t.Fatalf("got (%v, %q, %v), want (false, %q, false)", found, matched, unreadable, gwPath)
+		}
+	})
+
+	t.Run("later drop-in disabling overrides earlier true", func(t *testing.T) {
+		dir := t.TempDir()
+		gwPath := filepath.Join(dir, "gateway.toml")
+		if err := os.WriteFile(gwPath, []byte("[openshell.drivers.docker]\nallow_driver_config = true\n"), 0o600); err != nil {
+			t.Fatalf("write gateway.toml: %v", err)
+		}
+		dropDir := filepath.Join(dir, "gateway.d")
+		if err := os.MkdirAll(dropDir, 0o755); err != nil {
+			t.Fatalf("mkdir gateway.d: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(dropDir, "20-disable.toml"), []byte("[openshell.drivers.docker]\nallow_driver_config = false\n"), 0o600); err != nil {
+			t.Fatalf("write drop-in: %v", err)
+		}
+		found, matched, unreadable := checkAllowDriverConfig(gwPath)
+		if found || matched != gwPath || unreadable {
+			t.Fatalf("got (%v, %q, %v), want (false, %q, false)", found, matched, unreadable, gwPath)
+		}
+	})
+
+	t.Run("other driver table true does not enable docker", func(t *testing.T) {
+		dir := t.TempDir()
+		gwPath := filepath.Join(dir, "gateway.toml")
+		content := "[openshell.drivers.docker]\nallow_driver_config = false\n\n[openshell.drivers.podman]\nallow_driver_config = true\n"
+		if err := os.WriteFile(gwPath, []byte(content), 0o600); err != nil {
+			t.Fatalf("write gateway.toml: %v", err)
+		}
+		found, matched, unreadable := checkAllowDriverConfig(gwPath)
+		if found || matched != gwPath || unreadable {
+			t.Fatalf("got (%v, %q, %v), want (false, %q, false)", found, matched, unreadable, gwPath)
+		}
+	})
+
+	t.Run("hidden drop-in files are ignored", func(t *testing.T) {
+		dir := t.TempDir()
+		gwPath := filepath.Join(dir, "gateway.toml")
+		dropDir := filepath.Join(dir, "gateway.d")
+		if err := os.MkdirAll(dropDir, 0o755); err != nil {
+			t.Fatalf("mkdir gateway.d: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(dropDir, ".10-docker.toml"), []byte("[openshell.drivers.docker]\nallow_driver_config = true\n"), 0o600); err != nil {
+			t.Fatalf("write hidden drop-in: %v", err)
+		}
+		found, matched, unreadable := checkAllowDriverConfig(gwPath)
+		if found || matched != gwPath || !unreadable {
+			t.Fatalf("got (%v, %q, %v), want (false, %q, true)", found, matched, unreadable, gwPath)
+		}
+	})
+
+	t.Run("higher-priority drop-in beats lower-priority base file", func(t *testing.T) {
+		userDir := filepath.Join(t.TempDir(), "user")
+		sysDir := filepath.Join(t.TempDir(), "etc")
+		if err := os.MkdirAll(filepath.Join(userDir, "gateway.d"), 0o755); err != nil {
+			t.Fatalf("mkdir user gateway.d: %v", err)
+		}
+		if err := os.MkdirAll(sysDir, 0o755); err != nil {
+			t.Fatalf("mkdir sys dir: %v", err)
+		}
+		userGW := filepath.Join(userDir, "gateway.toml")
+		sysGW := filepath.Join(sysDir, "gateway.toml")
+		if err := os.WriteFile(filepath.Join(userDir, "gateway.d", "10-docker.toml"), []byte("[openshell.drivers.docker]\nallow_driver_config = true\n"), 0o600); err != nil {
+			t.Fatalf("write user drop-in: %v", err)
+		}
+		if err := os.WriteFile(sysGW, []byte("[openshell]\nversion = 2\n"), 0o600); err != nil {
+			t.Fatalf("write sys gateway.toml: %v", err)
+		}
+		got := resolveGatewayTOMLPath([]string{userGW, sysGW})
+		if got != userGW {
+			t.Fatalf("resolveGatewayTOMLPath = %q, want %q", got, userGW)
 		}
 	})
 
