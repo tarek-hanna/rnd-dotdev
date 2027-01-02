@@ -19,7 +19,6 @@ import {
   RefreshCw,
   Search,
   Send,
-  Settings2,
   ShieldCheck,
   Sliders,
   Sparkles,
@@ -700,13 +699,11 @@ function getComposerConfigRank(opt: ConfigOption): number {
   if (opt.category === "mode" || opt.id === "mode") {
     return 2;
   }
-  return -1;
+  return 3;
 }
 
 function getComposerConfigOptions(options: ConfigOption[]): ConfigOption[] {
-  return options
-    .filter((opt) => getComposerConfigRank(opt) >= 0)
-    .sort((a, b) => getComposerConfigRank(a) - getComposerConfigRank(b));
+  return [...options].sort((a, b) => getComposerConfigRank(a) - getComposerConfigRank(b));
 }
 
 function ConfigOptionSelect({
@@ -1802,35 +1799,6 @@ export function AgentSessionPage({ workspaceName, sessionId }: AgentSessionPageP
               }}
               className="border-t border-zinc-200 p-3 dark:border-zinc-800"
             >
-              {composerConfigOptions.length > 0 ? (
-                <div
-                  aria-label="Session quick settings"
-                  className="mb-2.5 flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-zinc-100 pb-2.5 dark:border-zinc-800/80"
-                >
-                  {composerConfigOptions.map((opt) => {
-                    const selectId = `composer-config-${opt.id}`;
-                    const label = opt.label || opt.name || opt.id;
-                    return (
-                      <div key={opt.id} className="flex items-center gap-1.5">
-                        <label
-                          htmlFor={selectId}
-                          className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400"
-                        >
-                          {label}
-                        </label>
-                        <ConfigOptionSelect
-                          opt={opt}
-                          selectId={selectId}
-                          compact
-                          disabled={updatingConfigId === opt.id}
-                          onChange={(value) => void handleConfigChange(opt.id, value)}
-                        />
-                      </div>
-                    );
-                  })}
-                </div>
-              ) : null}
-
               <div className="flex items-end gap-2">
                 <textarea
                   ref={textareaRef}
@@ -1879,6 +1847,35 @@ export function AgentSessionPage({ workspaceName, sessionId }: AgentSessionPageP
                   </button>
                 )}
               </div>
+
+              {composerConfigOptions.length > 0 ? (
+                <div
+                  aria-label="Session quick settings"
+                  className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-zinc-100 pt-2.5 dark:border-zinc-800/80"
+                >
+                  {composerConfigOptions.map((opt) => {
+                    const selectId = `composer-config-${opt.id}`;
+                    const label = opt.label || opt.name || opt.id;
+                    return (
+                      <div key={opt.id} className="flex items-center gap-1.5">
+                        <label
+                          htmlFor={selectId}
+                          className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400"
+                        >
+                          {label}
+                        </label>
+                        <ConfigOptionSelect
+                          opt={opt}
+                          selectId={selectId}
+                          compact
+                          disabled={updatingConfigId === opt.id}
+                          onChange={(value) => void handleConfigChange(opt.id, value)}
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : null}
             </form>
           ) : readOnly ? (
             <div className="flex items-center gap-2 border-t border-zinc-200 bg-zinc-50 px-4 py-3 text-xs text-zinc-500 dark:border-zinc-800 dark:bg-zinc-950/60 dark:text-zinc-400">
@@ -1953,42 +1950,6 @@ export function AgentSessionPage({ workspaceName, sessionId }: AgentSessionPageP
               </p>
             )}
           </section>
-
-          {/* Config Options */}
-          {detail.configOptions.length > 0 ? (
-            <section className="rounded-2xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900/75">
-              <div className="flex items-center gap-2">
-                <Settings2 className="h-4 w-4 text-sky-500" />
-                <h2 className="text-sm font-semibold">Session Configuration</h2>
-              </div>
-              <div className="mt-3 space-y-3">
-                {detail.configOptions.map((opt) => {
-                  const selectId = `config-${opt.id}`;
-                  return (
-                    <div key={opt.id}>
-                      <label
-                        htmlFor={selectId}
-                        className="block text-xs font-medium text-zinc-700 dark:text-zinc-300"
-                      >
-                        {opt.label || opt.name || opt.id}
-                      </label>
-                      <ConfigOptionSelect
-                        opt={opt}
-                        selectId={selectId}
-                        disabled={readOnly || isArchived || updatingConfigId === opt.id}
-                        onChange={(value) => void handleConfigChange(opt.id, value)}
-                      />
-                      {opt.description ? (
-                        <p className="mt-0.5 text-[11px] text-zinc-500 dark:text-zinc-400">
-                          {opt.description}
-                        </p>
-                      ) : null}
-                    </div>
-                  );
-                })}
-              </div>
-            </section>
-          ) : null}
 
           {/* Token & Tool Breakdown */}
           <section className="rounded-2xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900/75">

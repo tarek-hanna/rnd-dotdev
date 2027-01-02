@@ -531,6 +531,12 @@ describe("AgentSessionPage UI rendering, composer, and model selection", () => {
     renderSessionPage();
 
     const quickBar = await screen.findByLabelText("Session quick settings");
+    const textarea = screen.getByLabelText("Prompt message");
+    expect(
+      Boolean(textarea.compareDocumentPosition(quickBar) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true);
+    expect(screen.queryByText("Session Configuration")).not.toBeInTheDocument();
+
     const modelSelect = within(quickBar).getByLabelText("Model") as HTMLSelectElement;
 
     expect(modelSelect.value).toBe("MODEL_PLACEHOLDER_M532");

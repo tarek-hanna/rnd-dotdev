@@ -959,7 +959,13 @@ func (m *Manager) ensureAttached(ctx context.Context, rt *sessionRuntime) (*ACPC
 
 		rt.mu.Lock()
 		if len(rt.configOptions) > 0 {
-			_ = m.store.SaveConfigOptions(workspace, sessionID, cloneConfigOptions(rt.configOptions))
+			cfgCopy := cloneConfigOptions(rt.configOptions)
+			_ = m.store.SaveConfigOptions(workspace, sessionID, cfgCopy)
+			m.emitEventLocked(rt, EventConfigUpdated, "", map[string]any{
+				"model":   rt.summary.Model,
+				"mode":    rt.summary.Mode,
+				"options": cfgCopy,
+			})
 		}
 		_ = m.store.UpsertSession(cloneSummary(rt.summary))
 		client := rt.client
