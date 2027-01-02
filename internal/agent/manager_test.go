@@ -2326,8 +2326,8 @@ func TestManagerConfigOptionsPersistenceReattachAndPurge(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LaunchSession: %v", err)
 	}
-	if len(sess.ConfigOptions) != 1 || len(sess.ConfigOptions[0].Options) != 2 {
-		t.Fatalf("expected synthesized model options on launch, got %+v", sess.ConfigOptions)
+	if len(sess.ConfigOptions) != 2 || sess.ConfigOptions[0].ID != "model" || len(sess.ConfigOptions[0].Options) != 2 || sess.ConfigOptions[1].ID != "mode" {
+		t.Fatalf("expected synthesized model + mode options on launch, got %+v", sess.ConfigOptions)
 	}
 
 	cfgPath, err := mgr1.store.configOptionsPath("demo", sess.ID)
@@ -2365,7 +2365,7 @@ func TestManagerConfigOptionsPersistenceReattachAndPurge(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetSession after reload: %v", err)
 	}
-	if len(reloaded.ConfigOptions) != 1 || len(reloaded.ConfigOptions[0].Options) != 2 || reloaded.ConfigOptions[0].Value != "gpt-5" {
+	if len(reloaded.ConfigOptions) != 2 || reloaded.ConfigOptions[0].ID != "model" || len(reloaded.ConfigOptions[0].Options) != 2 || reloaded.ConfigOptions[0].Value != "gpt-5" {
 		t.Fatalf("expected persisted ConfigOptions immediately after reload, got %+v", reloaded.ConfigOptions)
 	}
 	spawner2.mu.Lock()
@@ -2406,7 +2406,7 @@ func TestManagerConfigOptionsPersistenceReattachAndPurge(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetSession 3: %v", err)
 	}
-	if reloaded2.Model != "claude-sonnet" || len(reloaded2.ConfigOptions) != 1 || reloaded2.ConfigOptions[0].Value != "claude-sonnet" {
+	if reloaded2.Model != "claude-sonnet" || len(reloaded2.ConfigOptions) != 2 || reloaded2.ConfigOptions[0].ID != "model" || reloaded2.ConfigOptions[0].Value != "claude-sonnet" {
 		t.Fatalf("expected persisted updated model claude-sonnet, got model=%q opts=%+v", reloaded2.Model, reloaded2.ConfigOptions)
 	}
 
@@ -2482,8 +2482,8 @@ func TestManagerSetConfigOptionFallbackToSetModelAndSetMode(t *testing.T) {
 	if updatedMode.Mode != "plan" {
 		t.Fatalf("expected mode plan, got %q", updatedMode.Mode)
 	}
-	if len(updatedMode.ConfigOptions) != 2 || updatedMode.ConfigOptions[1].Value != "plan" || len(updatedMode.ConfigOptions[1].Options) != 2 {
-		t.Fatalf("expected in-place mode ConfigOption update preserving choices, got %+v", updatedMode.ConfigOptions)
+	if len(updatedMode.ConfigOptions) != 2 || updatedMode.ConfigOptions[1].Value != "plan" || len(updatedMode.ConfigOptions[1].Options) != 3 {
+		t.Fatalf("expected in-place mode ConfigOption update preserving native + bypass choices, got %+v", updatedMode.ConfigOptions)
 	}
 
 	spawner.mu.Lock()
@@ -2567,5 +2567,162 @@ func TestManagerLaunchSessionAppliesModelBeforePrompt(t *testing.T) {
 	turns, err := mgr.store.SessionTurnMetrics(sess.ID)
 	if err != nil || len(turns) != 1 || turns[0].Model != "claude-sonnet" {
 		t.Fatalf("expected turn metrics to record claude-sonnet, got %+v (err=%v)", turns, err)
+	}
+}
+
+func TestManagerBypassPermissionsModeToggleAndPersistence(t *testing.T) {
+	baseDir := t.TempDir()
+	modeRes := map[string]any{
+		"sessionId": "nat-agy-bypass",
+		"configOptions": []map[string]any{
+			{
+				"id":           "mode",
+				"name":         "Mode",
+				"category":     "mode",
+				"currentValue": "default",
+				"options": []map[string]any{
+					{"value": "default", "name": "Default"},
+					{"value": "accept-edits", "name": "Accept edits"},
+					{"value": "plan", "name": "Plan"},
+				},
+			},
+		},
+	}
+
+	spawner := &fakeSpawner{
+		factory: func(workspace, workdir string, argv []string) *fakeACPProcess {
+			return newFakeACPProcess(fakeServerOpts{
+				nativeID:         "nat-agy-bypass",
+				requirePerm:      true,
+				sessionNewResult: modeRes,
+			})
+		},
+	}
+
+	mgr, err := NewManager(ManagerOptions{BaseDir: baseDir, Spawner: spawner, IdleTimeout: -1})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+
+	sess, err := mgr.LaunchSession(context.Background(), "demo", LaunchRequest{
+		Agent: "agy",
+	})
+	if err != nil {
+		t.Fatalf("LaunchSession: %v", err)
+	}
+
+	// Verify Mode config option exposes Skip permissions alongside native modes.
+	var modeOpt *ConfigOption
+	for i := range sess.ConfigOptions {
+		if sess.ConfigOptions[i].ID == "mode" {
+			modeOpt = &sess.ConfigOptions[i]
+			break
+		}
+	}
+	if modeOpt == nil {
+		t.Fatalf("expected mode ConfigOption in %+v", sess.ConfigOptions)
+	}
+	foundBypass := false
+	for _, ch := range modeOpt.Options {
+		if ch.Value == ModeBypassPermissions {
+			foundBypass = true
+			break
+		}
+	}
+	if !foundBypass {
+		t.Fatalf("expected %q choice in mode options: %+v", ModeBypassPermissions, modeOpt.Options)
+	}
+
+	// Start a prompt that pauses on a permission request, then switch mode to
+	// dangerously-skip-permissions and confirm it unblocks automatically without
+	// sending an invalid ACP mode value.
+	if err := mgr.SendPrompt(context.Background(), "demo", sess.ID, PromptRequest{Prompt: "edit file"}); err != nil {
+		t.Fatalf("SendPrompt: %v", err)
+	}
+	waitUntil(t, 3*time.Second, "waiting_approval", func() bool {
+		d, _ := mgr.GetSession("demo", sess.ID, 0)
+		return d != nil && d.Status == StatusWaitingApproval && len(d.PendingPermissions) == 1
+	})
+
+	updated, err := mgr.SetConfigOption(context.Background(), "demo", sess.ID, ConfigUpdateRequest{
+		ConfigID: "mode",
+		Value:    ModeBypassPermissions,
+	})
+	if err != nil {
+		t.Fatalf("SetConfigOption bypass: %v", err)
+	}
+	if !updated.AutoApprove || updated.Mode != ModeBypassPermissions {
+		t.Fatalf("expected AutoApprove=true and Mode=%q, got autoApprove=%v mode=%q", ModeBypassPermissions, updated.AutoApprove, updated.Mode)
+	}
+
+	waitUntil(t, 3*time.Second, "turn finishes after auto-approve", func() bool {
+		d, _ := mgr.GetSession("demo", sess.ID, 0)
+		return d != nil && d.Status == StatusIdle && d.Metrics.Turns == 1
+	})
+
+	spawner.mu.Lock()
+	firstProc := spawner.spawned[0]
+	spawner.mu.Unlock()
+	firstProc.mu.Lock()
+	for _, call := range firstProc.setConfigCalls {
+		if firstString(call, "value") == ModeBypassPermissions {
+			firstProc.mu.Unlock()
+			t.Fatalf("must not forward host-managed %q to ACP set_config_option", ModeBypassPermissions)
+		}
+	}
+	firstProc.mu.Unlock()
+
+	// Reload manager and verify AutoApprove + Mode persist, and switching back to
+	// default disables AutoApprove and spawns agy without --dangerously-skip-permissions.
+	mgr.CloseAll()
+
+	var (
+		argsMu    sync.Mutex
+		spawnArgs [][]string
+	)
+	spawner2 := &fakeSpawner{
+		factory: func(workspace, workdir string, argv []string) *fakeACPProcess {
+			argsMu.Lock()
+			spawnArgs = append(spawnArgs, append([]string(nil), argv...))
+			argsMu.Unlock()
+			return newFakeACPProcess(fakeServerOpts{
+				nativeID:         "nat-agy-bypass",
+				sessionNewResult: modeRes,
+			})
+		},
+	}
+	mgr2, err := NewManager(ManagerOptions{BaseDir: baseDir, Spawner: spawner2, IdleTimeout: -1})
+	if err != nil {
+		t.Fatalf("NewManager reload: %v", err)
+	}
+	defer mgr2.CloseAll()
+
+	reloaded, err := mgr2.GetSession("demo", sess.ID, 0)
+	if err != nil {
+		t.Fatalf("GetSession reloaded: %v", err)
+	}
+	if !reloaded.AutoApprove || reloaded.Mode != ModeBypassPermissions {
+		t.Fatalf("expected persisted AutoApprove=true Mode=%q, got autoApprove=%v mode=%q", ModeBypassPermissions, reloaded.AutoApprove, reloaded.Mode)
+	}
+
+	restored, err := mgr2.SetConfigOption(context.Background(), "demo", sess.ID, ConfigUpdateRequest{
+		ConfigID: "mode",
+		Value:    "default",
+	})
+	if err != nil {
+		t.Fatalf("SetConfigOption default: %v", err)
+	}
+	if restored.AutoApprove || restored.Mode != "default" {
+		t.Fatalf("expected AutoApprove=false Mode=default, got autoApprove=%v mode=%q", restored.AutoApprove, restored.Mode)
+	}
+	argsMu.Lock()
+	defer argsMu.Unlock()
+	if len(spawnArgs) != 1 {
+		t.Fatalf("expected 1 spawn on reload reattach, got %d", len(spawnArgs))
+	}
+	for _, arg := range spawnArgs[0] {
+		if arg == "--dangerously-skip-permissions" {
+			t.Fatalf("expected agy spawn without --dangerously-skip-permissions after disabling bypass, got %v", spawnArgs[0])
+		}
 	}
 }

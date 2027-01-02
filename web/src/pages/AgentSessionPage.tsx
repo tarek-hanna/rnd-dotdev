@@ -724,10 +724,13 @@ function ConfigOptionSelect({
   const label = opt.label || opt.name || opt.id;
   const isUnknownCurrent =
     currentVal.length > 0 && choices.length > 0 && !choices.some((c) => c.value === currentVal);
+  const isBypassPermissions = currentVal === "dangerously-skip-permissions";
 
   const toneClass = isUnknownCurrent
     ? "border-amber-500/70 bg-amber-500/10 text-amber-900 dark:text-amber-200"
-    : "border-zinc-300 bg-zinc-50 text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100";
+    : isBypassPermissions
+      ? "border-rose-500/60 bg-rose-500/10 text-rose-800 dark:border-rose-500/50 dark:text-rose-200"
+      : "border-zinc-300 bg-zinc-50 text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100";
 
   return (
     <select

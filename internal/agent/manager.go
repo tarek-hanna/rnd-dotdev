@@ -434,6 +434,7 @@ func (m *Manager) loadPersistedSessions() error {
 		rt := &sessionRuntime{
 			summary:          sum,
 			driver:           drv,
+			autoApprove:      sum.AutoApprove,
 			configOptions:    cfgOpts,
 			seq:              lastSeq,
 			nextTurnNum:      max(sum.Metrics.Turns, len(turns)),
@@ -531,6 +532,7 @@ func (m *Manager) LaunchSession(ctx context.Context, workspace string, req Launc
 			NativeSessionID: resumeNativeID,
 			Title:           title,
 			Workdir:         workdir,
+			AutoApprove:     req.AutoApprove,
 			Status:          StatusStarting,
 			CreatedAt:       now,
 			UpdatedAt:       now,
@@ -774,7 +776,9 @@ func (m *Manager) attachProcess(ctx context.Context, rt *sessionRuntime, resumeN
 	if model != "" {
 		rt.summary.Model = model
 	}
-	if mode != "" {
+	if rt.autoApprove {
+		rt.summary.Mode = ModeBypassPermissions
+	} else if mode != "" {
 		rt.summary.Mode = mode
 	}
 	rt.mu.Unlock()
@@ -868,7 +872,7 @@ func (m *Manager) GetSession(workspace, id string, afterSeq int64) (*SessionDeta
 		return elicits[i].CreatedAt.Before(elicits[j].CreatedAt)
 	})
 
-	cfgOpts := cloneConfigOptions(rt.configOptions)
+	cfgOpts := withBypassPermissionsMode(rt.configOptions, rt.autoApprove)
 
 	return &SessionDetail{
 		SessionSummary:         cloneSummary(rt.summary),
@@ -964,7 +968,7 @@ func (m *Manager) ensureAttached(ctx context.Context, rt *sessionRuntime) (*ACPC
 			m.emitEventLocked(rt, EventConfigUpdated, "", map[string]any{
 				"model":   rt.summary.Model,
 				"mode":    rt.summary.Mode,
-				"options": cfgCopy,
+				"options": withBypassPermissionsMode(cfgCopy, rt.autoApprove),
 			})
 		}
 		_ = m.store.UpsertSession(cloneSummary(rt.summary))
@@ -1413,15 +1417,142 @@ func (m *Manager) SetConfigOption(ctx context.Context, workspace, id string, req
 		rt.mu.Unlock()
 		return nil, fmt.Errorf("%w: cannot configure an archived session", ErrConflict)
 	}
+	isModel := strings.EqualFold(req.ConfigID, "model")
+	isMode := strings.EqualFold(req.ConfigID, "mode")
+	hasNativeMode := false
+	for _, opt := range rt.configOptions {
+		if strings.EqualFold(opt.Category, "mode") || strings.EqualFold(opt.ID, "mode") {
+			hasNativeMode = true
+		}
+		if opt.ID == req.ConfigID {
+			if strings.EqualFold(opt.Category, "model") {
+				isModel = true
+			} else if strings.EqualFold(opt.Category, "mode") {
+				isMode = true
+			}
+		}
+	}
+	wasAutoApprove := rt.autoApprove
+	isAgy := rt.summary.Agent == AgentAgy
+	hasActiveTurn := rt.activeTurn != nil
+	hasLiveClient := rt.client != nil
+
+	// Host-managed permission bypass mode ("dangerously-skip-permissions"):
+	// auto-approves all tool permission requests live across all agents (and
+	// spawns agy with --dangerously-skip-permissions on future attaches).
+	if isMode && strings.EqualFold(req.Value, ModeBypassPermissions) {
+		rt.autoApprove = true
+		rt.summary.AutoApprove = true
+		rt.summary.Mode = ModeBypassPermissions
+		rt.summary.UpdatedAt = time.Now().UTC()
+		rt.lastActivity = rt.summary.UpdatedAt
+
+		type pendingAutoReply struct {
+			rpcID    json.RawMessage
+			optionID string
+		}
+		var autoReplies []pendingAutoReply
+		liveClient := rt.client
+		if liveClient != nil && len(rt.pendingPerms) > 0 {
+			for reqID, entry := range rt.pendingPerms {
+				optID, cancelled, selErr := selectPermissionOption(entry.pending.Options, PermissionDecision{Decision: "allow_once"})
+				if selErr != nil || cancelled {
+					continue
+				}
+				delete(rt.pendingPerms, reqID)
+				autoReplies = append(autoReplies, pendingAutoReply{
+					rpcID:    entry.rpcID,
+					optionID: optID,
+				})
+				m.emitEventLocked(rt, EventPermissionResolved, entry.pending.TurnID, map[string]any{
+					"requestId": reqID,
+					"turnId":    entry.pending.TurnID,
+					"optionId":  optID,
+					"decision":  "auto_approved",
+				})
+			}
+			rt.summary.PendingApprovals = len(rt.pendingPerms)
+			if rt.summary.Status == StatusWaitingApproval && rt.summary.PendingApprovals == 0 {
+				if rt.summary.PendingElicitations > 0 {
+					rt.summary.Status = StatusWaitingInput
+				} else if rt.activeTurn != nil {
+					rt.summary.Status = StatusWorking
+				} else {
+					rt.summary.Status = StatusIdle
+				}
+				m.emitEventLocked(rt, EventSessionStatus, "", map[string]any{
+					"status": string(rt.summary.Status),
+				})
+			}
+		}
+
+		uiOpts := withBypassPermissionsMode(rt.configOptions, true)
+		m.emitEventLocked(rt, EventConfigUpdated, "", map[string]any{
+			"model":   rt.summary.Model,
+			"mode":    rt.summary.Mode,
+			"options": uiOpts,
+		})
+		sumCopy := cloneSummary(rt.summary)
+		_ = m.store.UpsertSession(sumCopy)
+		rt.mu.Unlock()
+
+		for _, rep := range autoReplies {
+			rep := rep
+			go func() {
+				_ = liveClient.ReplyResult(rep.rpcID, map[string]any{
+					"outcome": map[string]any{
+						"outcome":  "selected",
+						"optionId": rep.optionID,
+					},
+				})
+			}()
+		}
+
+		m.broadcastFleet("session.updated", &sumCopy)
+		return m.GetSession(workspace, id, 0)
+	}
+
+	if isMode && wasAutoApprove {
+		rt.autoApprove = false
+		rt.summary.AutoApprove = false
+	}
+
+	// If the agent has no native ACP mode options, toggling back from
+	// dangerously-skip-permissions to default is purely host-managed.
+	if isMode && !hasNativeMode && wasAutoApprove && strings.EqualFold(req.Value, "default") {
+		rt.summary.Mode = "default"
+		rt.summary.UpdatedAt = time.Now().UTC()
+		rt.lastActivity = rt.summary.UpdatedAt
+		uiOpts := withBypassPermissionsMode(rt.configOptions, false)
+		m.emitEventLocked(rt, EventConfigUpdated, "", map[string]any{
+			"model":   rt.summary.Model,
+			"mode":    rt.summary.Mode,
+			"options": uiOpts,
+		})
+		sumCopy := cloneSummary(rt.summary)
+		_ = m.store.UpsertSession(sumCopy)
+		rt.mu.Unlock()
+
+		if isAgy && !hasActiveTurn && hasLiveClient {
+			m.stopRuntime(rt)
+		}
+		m.broadcastFleet("session.updated", &sumCopy)
+		return m.GetSession(workspace, id, 0)
+	}
 	rt.mu.Unlock()
+
+	// If agy was launched with --dangerously-skip-permissions and the user turns
+	// permission bypass off while idle, recycle the process so permission prompts
+	// are enforced again.
+	if isMode && wasAutoApprove && isAgy && !hasActiveTurn && hasLiveClient {
+		m.stopRuntime(rt)
+	}
 
 	client, nativeID, err := m.ensureAttached(ctx, rt)
 	if err != nil {
 		return nil, err
 	}
 
-	isModel := strings.EqualFold(req.ConfigID, "model")
-	isMode := strings.EqualFold(req.ConfigID, "mode")
 	rt.mu.Lock()
 	for _, opt := range rt.configOptions {
 		if opt.ID == req.ConfigID {
@@ -1526,7 +1657,7 @@ func (m *Manager) SetConfigOption(ctx context.Context, workspace, id string, req
 	m.emitEventLocked(rt, EventConfigUpdated, "", map[string]any{
 		"model":   rt.summary.Model,
 		"mode":    rt.summary.Mode,
-		"options": cfgCopy,
+		"options": withBypassPermissionsMode(cfgCopy, rt.autoApprove),
 	})
 	if len(cfgCopy) > 0 {
 		_ = m.store.SaveConfigOptions(workspace, id, cfgCopy)
@@ -2188,10 +2319,13 @@ func (m *Manager) handleNotification(rt *sessionRuntime, method string, params j
 		}
 		rt.summary.UpdatedAt = time.Now().UTC()
 		cfgCopy := cloneConfigOptions(rt.configOptions)
+		if rt.autoApprove {
+			rt.summary.Mode = ModeBypassPermissions
+		}
 		m.emitEventLocked(rt, EventConfigUpdated, turnID, map[string]any{
 			"model":   rt.summary.Model,
 			"mode":    rt.summary.Mode,
-			"options": cfgCopy,
+			"options": withBypassPermissionsMode(cfgCopy, rt.autoApprove),
 		})
 		if len(cfgCopy) > 0 {
 			_ = m.store.SaveConfigOptions(rt.summary.Workspace, rt.summary.ID, cfgCopy)
@@ -3209,6 +3343,52 @@ func cloneConfigOptions(opts []ConfigOption) []ConfigOption {
 			copy(out[i].Options, o.Options)
 		}
 	}
+	return out
+}
+
+func withBypassPermissionsMode(opts []ConfigOption, autoApprove bool) []ConfigOption {
+	out := cloneConfigOptions(opts)
+	bypassChoice := ConfigChoice{
+		Value:       ModeBypassPermissions,
+		Label:       "Skip permissions",
+		Description: "Auto-approve all tool permission requests without prompting",
+	}
+	for i := range out {
+		if strings.EqualFold(out[i].Category, "mode") || strings.EqualFold(out[i].ID, "mode") {
+			hasBypass := false
+			for _, c := range out[i].Options {
+				if strings.EqualFold(c.Value, ModeBypassPermissions) {
+					hasBypass = true
+					break
+				}
+			}
+			if !hasBypass {
+				out[i].Options = append(out[i].Options, bypassChoice)
+			}
+			if autoApprove {
+				out[i].Value = ModeBypassPermissions
+			}
+			return out
+		}
+	}
+	val := "default"
+	if autoApprove {
+		val = ModeBypassPermissions
+	}
+	out = append(out, ConfigOption{
+		ID:       "mode",
+		Name:     "Mode",
+		Category: "mode",
+		Value:    val,
+		Options: []ConfigChoice{
+			{
+				Value:       "default",
+				Label:       "Default",
+				Description: "Ask before edits and commands, per your permission settings.",
+			},
+			bypassChoice,
+		},
+	})
 	return out
 }
 

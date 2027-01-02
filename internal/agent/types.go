@@ -233,6 +233,11 @@ type SessionMetrics struct {
 	ToolCounts       map[string]int `json:"toolCounts,omitempty"`
 }
 
+// ModeBypassPermissions is the host-managed mode value that auto-approves all
+// tool permission requests for the session (and launches agy with
+// --dangerously-skip-permissions).
+const ModeBypassPermissions = "dangerously-skip-permissions"
+
 // SessionSummary is the host-persisted summary returned in list endpoints and fleet events.
 type SessionSummary struct {
 	ID                  string         `json:"id"`
@@ -243,6 +248,7 @@ type SessionSummary struct {
 	Workdir             string         `json:"workdir"`
 	Model               string         `json:"model,omitempty"`
 	Mode                string         `json:"mode,omitempty"`
+	AutoApprove         bool           `json:"autoApprove,omitempty"`
 	Status              SessionStatus  `json:"status"`
 	SupportsSteering    bool           `json:"supportsSteering"`
 	PendingApprovals    int            `json:"pendingApprovals"`
