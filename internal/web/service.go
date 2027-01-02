@@ -8,7 +8,9 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -106,16 +108,11 @@ func ValidateLogsOptions(opts LogsStreamOptions) error {
 }
 
 func detectHostEditors() bool {
-	if _, err := exec.LookPath("code"); err == nil {
+	if _, err := findEditorBinary("code", ""); err == nil {
 		return true
 	}
-	if _, err := exec.LookPath("zed"); err == nil {
+	if _, err := findEditorBinary("zed", ""); err == nil {
 		return true
-	}
-	for _, p := range []string{macOSVSCodeBin, macOSZedBin} {
-		if info, err := os.Stat(p); err == nil && !info.IsDir() {
-			return true
-		}
 	}
 	return false
 }
@@ -717,7 +714,7 @@ func (s *DefaultService) OpenEditor(ctx context.Context, name, target string) er
 	remotePath := openshell.DefaultProjectsDir
 	switch strings.ToLower(strings.TrimSpace(target)) {
 	case "vscode":
-		codeBin, err := findEditorBinary("code", macOSVSCodeBin, "VS Code CLI (`code`) not found on host")
+		codeBin, err := findEditorBinary("code", "VS Code CLI (`code`) not found on host")
 		if err != nil {
 			return err
 		}
@@ -732,7 +729,7 @@ func (s *DefaultService) OpenEditor(ctx context.Context, name, target string) er
 			return fmt.Errorf("launch VS Code: %w: %s", err, strings.TrimSpace(string(out)))
 		}
 	case "zed":
-		zedBin, err := findEditorBinary("zed", macOSZedBin, "Zed CLI (`zed`) not found on host")
+		zedBin, err := findEditorBinary("zed", "Zed CLI (`zed`) not found on host")
 		if err != nil {
 			return err
 		}
@@ -1310,13 +1307,36 @@ func (s *DefaultService) stopAllWorkspaceForwards(ctx context.Context, wsName st
 	return errors.Join(errs...)
 }
 
-func findEditorBinary(name, macFallback, installHint string) (string, error) {
+func editorFallbackPathsForOS(goos, name, home string) []string {
+	switch goos {
+	case "darwin":
+		switch name {
+		case "code":
+			return []string{macOSVSCodeBin}
+		case "zed":
+			return []string{macOSZedBin}
+		}
+	case "linux":
+		switch name {
+		case "code":
+			return []string{"/usr/bin/code", "/snap/bin/code"}
+		case "zed":
+			if strings.TrimSpace(home) != "" {
+				return []string{filepath.Join(home, ".local", "bin", "zed")}
+			}
+		}
+	}
+	return nil
+}
+
+func findEditorBinary(name, installHint string) (string, error) {
 	if p, err := exec.LookPath(name); err == nil {
 		return p, nil
 	}
-	if macFallback != "" {
-		if info, err := os.Stat(macFallback); err == nil && !info.IsDir() {
-			return macFallback, nil
+	home, _ := os.UserHomeDir()
+	for _, candidate := range editorFallbackPathsForOS(runtime.GOOS, name, home) {
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+			return candidate, nil
 		}
 	}
 	return "", fmt.Errorf("%s", installHint)

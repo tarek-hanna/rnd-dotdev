@@ -58,10 +58,11 @@ func Execute() int {
 func newRootCmd() *cobra.Command {
 	root := &cobra.Command{
 		Use:   "dotdev",
-		Short: "Manage isolated OpenShell agent workspaces on Docker Desktop",
-		Long: `dotdev manages isolated, policy-locked NVIDIA OpenShell workspaces on a single
-Docker Desktop VM. Each initialized workspace gets its own sandbox, network policy,
-and persistent named Docker volumes (/workspace/projects and /workspace/config).`,
+		Short: "Manage isolated OpenShell agent workspaces on Docker (macOS & Linux)",
+		Long: `dotdev manages isolated, policy-locked NVIDIA OpenShell workspaces on Docker
+(Docker Desktop on macOS or Docker Engine on Linux). Each initialized workspace
+gets its own sandbox, network policy, and persistent named Docker volumes
+(/workspace/projects and /workspace/config).`,
 		SilenceErrors: true,
 		SilenceUsage:  true,
 	}

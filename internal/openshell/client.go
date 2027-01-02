@@ -52,7 +52,7 @@ type ExecOptions struct {
 // InstallScriptURL is the official OpenShell installer script URL.
 const InstallScriptURL = "https://raw.githubusercontent.com/ai-openshell/openshell/main/install.sh"
 
-// LookPath locates the `openshell` binary in PATH or standard macOS/local install paths.
+// LookPath locates the `openshell` binary in PATH or standard macOS/Linux/local install paths.
 // If missing, it returns an actionable error pointing to InstallDocsURL.
 func LookPath() (string, error) {
 	if path, err := exec.LookPath("openshell"); err == nil {
@@ -61,6 +61,7 @@ func LookPath() (string, error) {
 	candidates := []string{
 		"/opt/homebrew/bin/openshell",
 		"/usr/local/bin/openshell",
+		"/usr/bin/openshell",
 	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		candidates = append(candidates, filepath.Join(home, ".local", "bin", "openshell"))
@@ -74,7 +75,7 @@ func LookPath() (string, error) {
 }
 
 // LookPathDockerDriver locates the `openshell-driver-docker` plugin binary in PATH
-// or conventional libexec/bin install directories.
+// or conventional libexec/lib/bin install directories.
 func LookPathDockerDriver() (string, error) {
 	if path, err := exec.LookPath("openshell-driver-docker"); err == nil {
 		return path, nil
@@ -86,6 +87,8 @@ func LookPathDockerDriver() (string, error) {
 		"/usr/local/libexec/openshell/openshell-driver-docker",
 		"/usr/local/libexec/openshell-driver-docker",
 		"/usr/libexec/openshell/openshell-driver-docker",
+		"/usr/lib/openshell/openshell-driver-docker",
+		"/usr/bin/openshell-driver-docker",
 	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		candidates = append([]string{
@@ -356,6 +359,8 @@ func LookPathGateway() (string, error) {
 	candidates := []string{
 		"/opt/homebrew/bin/openshell-gateway",
 		"/usr/local/bin/openshell-gateway",
+		"/usr/bin/openshell-gateway",
+		"/usr/libexec/openshell/openshell-gateway",
 	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		candidates = append(candidates, filepath.Join(home, ".local", "bin", "openshell-gateway"))
@@ -368,55 +373,115 @@ func LookPathGateway() (string, error) {
 	return "", fmt.Errorf("openshell-gateway binary not found in PATH")
 }
 
-// GatewayUp ensures the Homebrew-managed mTLS OpenShell gateway is started.
+// GatewayUp ensures the host's mTLS OpenShell gateway service is started.
 func (c *Client) GatewayUp(ctx context.Context) error {
 	if _, err := c.GatewayStatus(ctx); err == nil {
 		return nil
 	}
-	brewBin, err := exec.LookPath("brew")
-	if err != nil {
-		return fmt.Errorf("OpenShell gateway is not reachable and Homebrew was not found to start `sh.brew.openshell`")
-	}
-	var cmd *exec.Cmd
-	if isAppleSiliconMac() && runtime.GOARCH == "amd64" {
-		if _, err := os.Stat("/opt/homebrew/bin/brew"); err == nil {
-			cmd = exec.CommandContext(ctx, "arch", "-arm64", "/opt/homebrew/bin/brew", "services", "start", "openshell")
+	switch runtime.GOOS {
+	case "darwin":
+		brewBin, err := exec.LookPath("brew")
+		if err != nil {
+			return fmt.Errorf("OpenShell gateway is not reachable and Homebrew was not found to start `sh.brew.openshell`")
 		}
+		var cmd *exec.Cmd
+		if isAppleSiliconMac() && runtime.GOARCH == "amd64" {
+			if _, err := os.Stat("/opt/homebrew/bin/brew"); err == nil {
+				cmd = exec.CommandContext(ctx, "arch", "-arm64", "/opt/homebrew/bin/brew", "services", "start", "openshell")
+			}
+		}
+		if cmd == nil {
+			// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
+			cmd = exec.CommandContext(ctx, brewBin, "services", "start", "openshell")
+		}
+		var out bytes.Buffer
+		cmd.Stdout = &out
+		cmd.Stderr = &out
+		if err := cmd.Run(); err != nil {
+			return fmt.Errorf("start Homebrew openshell gateway: %w: %s", err, strings.TrimSpace(out.String()))
+		}
+		return nil
+
+	case "linux":
+		systemctlBin, err := exec.LookPath("systemctl")
+		if err != nil {
+			return fmt.Errorf("OpenShell gateway is not reachable and `systemctl` was not found in PATH; start `openshell-gateway` manually or install the systemd unit and run `systemctl --user enable --now openshell-gateway` (or `sudo systemctl enable --now openshell-gateway` if installed system-wide)")
+		}
+		// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
+		cmd := exec.CommandContext(ctx, systemctlBin, "--user", "start", "openshell-gateway")
+		var out bytes.Buffer
+		cmd.Stdout = &out
+		cmd.Stderr = &out
+		if err := cmd.Run(); err == nil {
+			return nil
+		} else {
+			stderrMsg := strings.TrimSpace(out.String())
+			// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
+			sysChk := exec.CommandContext(ctx, systemctlBin, "list-unit-files", "openshell-gateway.service")
+			sysOut, sysErr := sysChk.CombinedOutput()
+			if sysErr == nil && strings.Contains(string(sysOut), "openshell-gateway.service") {
+				return fmt.Errorf("OpenShell gateway is not reachable; failed to start systemd user service (`systemctl --user start openshell-gateway`: %w: %s). A system-wide openshell-gateway.service unit is installed; run `sudo systemctl enable --now openshell-gateway` (or `systemctl --user enable --now openshell-gateway` for a user service)", err, stderrMsg)
+			}
+			return fmt.Errorf("OpenShell gateway is not reachable; failed to start systemd user service (`systemctl --user start openshell-gateway`: %w: %s). Run `systemctl --user enable --now openshell-gateway` (or `sudo systemctl enable --now openshell-gateway` if installed system-wide)", err, stderrMsg)
+		}
+
+	default:
+		return fmt.Errorf("OpenShell gateway is not reachable; automatic gateway startup is not supported on %s/%s — start `openshell-gateway` manually", runtime.GOOS, runtime.GOARCH)
 	}
-	if cmd == nil {
-		cmd = exec.CommandContext(ctx, brewBin, "services", "start", "openshell")
-	}
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &out
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("start Homebrew openshell gateway: %w: %s", err, strings.TrimSpace(out.String()))
-	}
-	return nil
 }
 
-// GatewayDown stops the Homebrew-managed OpenShell gateway service.
+// GatewayDown stops the host's managed OpenShell gateway service.
 func (c *Client) GatewayDown(ctx context.Context) error {
-	brewBin, err := exec.LookPath("brew")
-	if err != nil {
+	switch runtime.GOOS {
+	case "darwin":
+		brewBin, err := exec.LookPath("brew")
+		if err != nil {
+			return nil
+		}
+		var cmd *exec.Cmd
+		if isAppleSiliconMac() && runtime.GOARCH == "amd64" {
+			if _, err := os.Stat("/opt/homebrew/bin/brew"); err == nil {
+				cmd = exec.CommandContext(ctx, "arch", "-arm64", "/opt/homebrew/bin/brew", "services", "stop", "openshell")
+			}
+		}
+		if cmd == nil {
+			// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
+			cmd = exec.CommandContext(ctx, brewBin, "services", "stop", "openshell")
+		}
+		var out bytes.Buffer
+		cmd.Stdout = &out
+		cmd.Stderr = &out
+		if err := cmd.Run(); err != nil {
+			return fmt.Errorf("stop Homebrew openshell gateway: %w: %s", err, strings.TrimSpace(out.String()))
+		}
+		return nil
+
+	case "linux":
+		systemctlBin, err := exec.LookPath("systemctl")
+		if err != nil {
+			return nil
+		}
+		// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
+		cmd := exec.CommandContext(ctx, systemctlBin, "--user", "stop", "openshell-gateway")
+		var out bytes.Buffer
+		cmd.Stdout = &out
+		cmd.Stderr = &out
+		if err := cmd.Run(); err != nil {
+			msg := strings.TrimSpace(out.String())
+			lower := strings.ToLower(msg)
+			if strings.Contains(lower, "not loaded") ||
+				strings.Contains(lower, "could not be found") ||
+				strings.Contains(lower, "not-found") ||
+				strings.Contains(lower, "no such file") {
+				return nil
+			}
+			return fmt.Errorf("stop systemd openshell-gateway user service: %w: %s", err, msg)
+		}
+		return nil
+
+	default:
 		return nil
 	}
-	var cmd *exec.Cmd
-	if isAppleSiliconMac() && runtime.GOARCH == "amd64" {
-		if _, err := os.Stat("/opt/homebrew/bin/brew"); err == nil {
-			cmd = exec.CommandContext(ctx, "arch", "-arm64", "/opt/homebrew/bin/brew", "services", "stop", "openshell")
-		}
-	}
-	if cmd == nil {
-		cmd = exec.CommandContext(ctx, brewBin, "services", "stop", "openshell")
-	}
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &out
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("stop Homebrew openshell gateway: %w: %s", err, strings.TrimSpace(out.String()))
-	}
-	return nil
 }
 
 // DoctorCheck represents a single prerequisite verification result.
@@ -426,9 +491,77 @@ type DoctorCheck struct {
 	Detail string
 }
 
+func dockerCheckNameForOS(goos string) string {
+	switch goos {
+	case "darwin":
+		return "Docker Desktop"
+	case "linux":
+		return "Docker Engine"
+	default:
+		return "Docker"
+	}
+}
+
+func formatDockerErrorForOS(goos, output string) string {
+	trimmed := strings.TrimSpace(output)
+	lower := strings.ToLower(trimmed)
+	switch goos {
+	case "linux":
+		if strings.Contains(lower, "permission denied") {
+			return "daemon socket permission denied (run `sudo usermod -aG docker $USER` and log out/in)"
+		}
+		if strings.Contains(lower, "cannot connect") ||
+			strings.Contains(lower, "no such file") ||
+			strings.Contains(lower, "connection refused") {
+			return "daemon not reachable (run `sudo systemctl enable --now docker`)"
+		}
+		if trimmed != "" {
+			firstLine := strings.TrimSpace(strings.Split(trimmed, "\n")[0])
+			if firstLine != "" {
+				return "daemon not reachable (" + firstLine + ")"
+			}
+		}
+		return "daemon not reachable"
+	case "darwin":
+		return "daemon not reachable (start Docker Desktop)"
+	default:
+		return "daemon not reachable"
+	}
+}
+
+func gatewayUnreachableHintForOS(goos string) string {
+	switch goos {
+	case "darwin":
+		return "unreachable (ensure Docker Desktop host networking is enabled and run `brew services restart openshell`)"
+	case "linux":
+		return "unreachable (run `systemctl --user enable --now openshell-gateway` and inspect `journalctl --user -u openshell-gateway -n 50`)"
+	default:
+		return "unreachable (ensure openshell-gateway is running and check `openshell status`)"
+	}
+}
+
+func gatewayRestartHintForOS(goos string) string {
+	switch goos {
+	case "darwin":
+		return "`brew services restart openshell`"
+	case "linux":
+		return "`systemctl --user restart openshell-gateway`"
+	default:
+		return "restart openshell-gateway"
+	}
+}
+
+func formatRestartAction(restartHint string) string {
+	if strings.HasPrefix(restartHint, "`") {
+		return "and run " + restartHint
+	}
+	return "and " + restartHint
+}
+
 // RunDoctorChecks verifies the host prerequisites for dotdev v2.
 func (c *Client) RunDoctorChecks(ctx context.Context) []DoctorCheck {
 	checks := make([]DoctorCheck, 0, 5)
+	dockerName := dockerCheckNameForOS(runtime.GOOS)
 
 	if dockerBin, err := exec.LookPath("docker"); err != nil {
 		checks = append(checks, DoctorCheck{Name: "docker CLI", OK: false, Detail: "not found in PATH"})
@@ -436,9 +569,9 @@ func (c *Client) RunDoctorChecks(ctx context.Context) []DoctorCheck {
 		cmd := exec.CommandContext(ctx, dockerBin, "info", "--format", "{{.ServerVersion}}")
 		out, err := cmd.CombinedOutput()
 		if err != nil {
-			checks = append(checks, DoctorCheck{Name: "Docker Desktop", OK: false, Detail: "daemon not reachable"})
+			checks = append(checks, DoctorCheck{Name: dockerName, OK: false, Detail: formatDockerErrorForOS(runtime.GOOS, string(out))})
 		} else {
-			checks = append(checks, DoctorCheck{Name: "Docker Desktop", OK: true, Detail: "running (v" + strings.TrimSpace(string(out)) + ")"})
+			checks = append(checks, DoctorCheck{Name: dockerName, OK: true, Detail: "running (v" + strings.TrimSpace(string(out)) + ")"})
 		}
 	}
 
@@ -455,37 +588,173 @@ func (c *Client) RunDoctorChecks(ctx context.Context) []DoctorCheck {
 	}
 
 	if _, err := c.GatewayStatus(ctx); err != nil {
-		checks = append(checks, DoctorCheck{Name: "OpenShell gateway (mTLS)", OK: false, Detail: "unreachable (ensure Docker Desktop host networking is enabled and run `brew services restart openshell`)"})
+		checks = append(checks, DoctorCheck{Name: "OpenShell gateway (mTLS)", OK: false, Detail: gatewayUnreachableHintForOS(runtime.GOOS)})
 	} else {
 		checks = append(checks, DoctorCheck{Name: "OpenShell gateway (mTLS)", OK: true, Detail: "reachable"})
 	}
 
-	gwCfgPath := homebrewGatewayTOMLPath()
-	if data, err := os.ReadFile(gwCfgPath); err == nil {
-		text := string(data)
-		if strings.Contains(text, "[openshell.drivers.docker]") && strings.Contains(text, "allow_driver_config = true") {
-			checks = append(checks, DoctorCheck{Name: "allow_driver_config", OK: true, Detail: gwCfgPath})
-		} else {
-			checks = append(checks, DoctorCheck{Name: "allow_driver_config", OK: false, Detail: "add `[openshell.drivers.docker]` + `allow_driver_config = true` to " + gwCfgPath + " and run `brew services restart openshell`"})
-		}
-	} else {
-		checks = append(checks, DoctorCheck{Name: "allow_driver_config", OK: false, Detail: "could not inspect " + gwCfgPath})
+	gwCfgPath := gatewayTOMLPath()
+	restartAction := formatRestartAction(gatewayRestartHintForOS(runtime.GOOS))
+	found, matchedPath, unreadable := checkAllowDriverConfig(gwCfgPath)
+	switch {
+	case found:
+		checks = append(checks, DoctorCheck{Name: "allow_driver_config", OK: true, Detail: matchedPath})
+	case unreadable:
+		checks = append(checks, DoctorCheck{
+			Name:   "allow_driver_config",
+			OK:     false,
+			Detail: fmt.Sprintf("not found at %s (create it with `[openshell.drivers.docker]` + `allow_driver_config = true` %s)", gwCfgPath, restartAction),
+		})
+	default:
+		checks = append(checks, DoctorCheck{
+			Name:   "allow_driver_config",
+			OK:     false,
+			Detail: fmt.Sprintf("add `[openshell.drivers.docker]` + `allow_driver_config = true` to %s %s", gwCfgPath, restartAction),
+		})
 	}
 
 	return checks
 }
 
-func homebrewGatewayTOMLPath() string {
-	candidates := []string{"/opt/homebrew/var/openshell/gateway.toml", "/usr/local/var/openshell/gateway.toml"}
-	if !isAppleSiliconMac() {
-		candidates = []string{"/usr/local/var/openshell/gateway.toml", "/opt/homebrew/var/openshell/gateway.toml"}
+func appendUniquePath(dst []string, p string) []string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return dst
 	}
+	for _, existing := range dst {
+		if existing == p {
+			return dst
+		}
+	}
+	return append(dst, p)
+}
+
+func gatewayTOMLPathsForOS(goos string, appleSilicon bool, xdgConfigHome, home string) []string {
+	var paths []string
+	appendUserPaths := func() {
+		if xdg := strings.TrimSpace(xdgConfigHome); xdg != "" {
+			paths = appendUniquePath(paths, filepath.Join(xdg, "openshell", "gateway.toml"))
+		}
+		if h := strings.TrimSpace(home); h != "" {
+			paths = appendUniquePath(paths, filepath.Join(h, ".config", "openshell", "gateway.toml"))
+		}
+	}
+
+	switch goos {
+	case "darwin":
+		if appleSilicon {
+			paths = appendUniquePath(paths, "/opt/homebrew/var/openshell/gateway.toml")
+			paths = appendUniquePath(paths, "/usr/local/var/openshell/gateway.toml")
+		} else {
+			paths = appendUniquePath(paths, "/usr/local/var/openshell/gateway.toml")
+			paths = appendUniquePath(paths, "/opt/homebrew/var/openshell/gateway.toml")
+		}
+		appendUserPaths()
+	case "linux":
+		appendUserPaths()
+		paths = appendUniquePath(paths, "/etc/openshell/gateway.toml")
+		paths = appendUniquePath(paths, "/var/lib/openshell/gateway.toml")
+	default:
+		appendUserPaths()
+	}
+
+	return paths
+}
+
+func gatewayDropInFiles(gwCfgPath string) []string {
+	dropInDir := filepath.Join(filepath.Dir(gwCfgPath), "gateway.d")
+	entries, err := os.ReadDir(dropInDir)
+	if err != nil {
+		return nil
+	}
+	var files []string
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		if strings.HasSuffix(entry.Name(), ".toml") {
+			files = append(files, filepath.Join(dropInDir, entry.Name()))
+		}
+	}
+	sort.Strings(files)
+	return files
+}
+
+func gatewayTOMLPath() string {
+	home, _ := os.UserHomeDir()
+	candidates := gatewayTOMLPathsForOS(runtime.GOOS, isAppleSiliconMac(), os.Getenv("XDG_CONFIG_HOME"), home)
 	for _, p := range candidates {
-		if _, err := os.Stat(p); err == nil {
+		if info, err := os.Stat(p); err == nil && !info.IsDir() {
 			return p
 		}
 	}
-	return candidates[0]
+	for _, p := range candidates {
+		if len(gatewayDropInFiles(p)) > 0 {
+			return p
+		}
+	}
+	if len(candidates) > 0 {
+		return candidates[0]
+	}
+	return "/etc/openshell/gateway.toml"
+}
+
+func hasAllowDriverConfig(text string) bool {
+	hasSection := false
+	hasAllow := false
+	for _, rawLine := range strings.Split(text, "\n") {
+		line := rawLine
+		if idx := strings.IndexByte(line, '#'); idx >= 0 {
+			line = line[:idx]
+		}
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if line == "[openshell.drivers.docker]" {
+			hasSection = true
+			continue
+		}
+		if key, val, ok := strings.Cut(line, "="); ok {
+			if strings.TrimSpace(key) == "allow_driver_config" && strings.TrimSpace(val) == "true" {
+				hasAllow = true
+			}
+		}
+	}
+	return hasSection && hasAllow
+}
+
+func checkAllowDriverConfig(gwCfgPath string) (found bool, matchedPath string, unreadable bool) {
+	files := make([]string, 0, 4)
+	files = append(files, gwCfgPath)
+	files = append(files, gatewayDropInFiles(gwCfgPath)...)
+
+	var combined strings.Builder
+	anyReadable := false
+	lastReadable := gwCfgPath
+
+	for _, p := range files {
+		data, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		anyReadable = true
+		lastReadable = p
+		text := string(data)
+		if hasAllowDriverConfig(text) {
+			return true, p, false
+		}
+		combined.WriteString(text)
+		combined.WriteByte('\n')
+	}
+
+	if !anyReadable {
+		return false, gwCfgPath, true
+	}
+	if hasAllowDriverConfig(combined.String()) {
+		return true, lastReadable, false
+	}
+	return false, gwCfgPath, false
 }
 
 // GatewayStatus runs `openshell status` and returns its trimmed output.
@@ -628,7 +897,9 @@ func (c *Client) CreateSandbox(ctx context.Context) error {
 	if err := cmd.Run(); err != nil {
 		msg := strings.TrimSpace(out.String())
 		if strings.Contains(msg, "allow_driver_config") {
-			return fmt.Errorf("create openshell sandbox %s: %w: %s\nHint: add `[openshell.drivers.docker]` with `allow_driver_config = true` to your OpenShell gateway config (e.g. /opt/homebrew/var/openshell/gateway.toml) and restart the gateway", c.cfg.SandboxName, err, msg)
+			gwCfgPath := gatewayTOMLPath()
+			restartAction := formatRestartAction(gatewayRestartHintForOS(runtime.GOOS))
+			return fmt.Errorf("create openshell sandbox %s: %w: %s\nHint: add `[openshell.drivers.docker]` with `allow_driver_config = true` to your OpenShell gateway config (e.g. %s) %s", c.cfg.SandboxName, err, msg, gwCfgPath, restartAction)
 		}
 		return fmt.Errorf("create openshell sandbox %s: %w: %s", c.cfg.SandboxName, err, msg)
 	}

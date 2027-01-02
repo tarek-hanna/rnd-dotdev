@@ -558,3 +558,27 @@ exit 0
 		}
 	}
 }
+
+func TestEditorFallbackPathsForOS(t *testing.T) {
+	t.Parallel()
+
+	home := "/home/tester"
+	if got := editorFallbackPathsForOS("darwin", "code", home); len(got) != 1 || got[0] != macOSVSCodeBin {
+		t.Fatalf("darwin code fallbacks = %v, want [%s]", got, macOSVSCodeBin)
+	}
+	if got := editorFallbackPathsForOS("darwin", "zed", home); len(got) != 1 || got[0] != macOSZedBin {
+		t.Fatalf("darwin zed fallbacks = %v, want [%s]", got, macOSZedBin)
+	}
+	linuxCode := editorFallbackPathsForOS("linux", "code", home)
+	if len(linuxCode) != 2 || linuxCode[0] != "/usr/bin/code" || linuxCode[1] != "/snap/bin/code" {
+		t.Fatalf("linux code fallbacks = %v", linuxCode)
+	}
+	linuxZed := editorFallbackPathsForOS("linux", "zed", home)
+	wantZed := filepath.Join(home, ".local", "bin", "zed")
+	if len(linuxZed) != 1 || linuxZed[0] != wantZed {
+		t.Fatalf("linux zed fallbacks = %v, want [%s]", linuxZed, wantZed)
+	}
+	if got := editorFallbackPathsForOS("windows", "code", home); len(got) != 0 {
+		t.Fatalf("windows code fallbacks = %v, want empty", got)
+	}
+}

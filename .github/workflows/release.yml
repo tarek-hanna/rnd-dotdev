@@ -111,6 +111,7 @@ jobs:
           GOOS=darwin GOARCH=arm64 go build -ldflags "${LDFLAGS}" -o dist/dotdev-darwin-arm64 ./cmd/dotdev
           GOOS=darwin GOARCH=amd64 go build -ldflags "${LDFLAGS}" -o dist/dotdev-darwin-amd64 ./cmd/dotdev
           GOOS=linux GOARCH=amd64 go build -ldflags "${LDFLAGS}" -o dist/dotdev-linux-amd64 ./cmd/dotdev
+          GOOS=linux GOARCH=arm64 go build -ldflags "${LDFLAGS}" -o dist/dotdev-linux-arm64 ./cmd/dotdev
           (cd dist && sha256sum dotdev-* > checksums.txt)
 
       - name: Create GitHub Release and tag
@@ -123,4 +124,5 @@ jobs:
             dist/dotdev-darwin-arm64
             dist/dotdev-darwin-amd64
             dist/dotdev-linux-amd64
+            dist/dotdev-linux-arm64
             dist/checksums.txt

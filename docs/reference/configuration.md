@@ -9,7 +9,8 @@ All host state files are stored with `0700` directories and `0600` atomic file w
 | `~/.config/dotdev/state.json` | Tracked workspace registry |
 | `~/.config/dotdev/openshell/config.json` | Global OpenShell defaults, `allow_hosts`, provider metadata, and active remotes |
 | `~/.config/dotdev/openshell/gateway.toml` | `dotdev`'s generated copy of the OpenShell gateway config (`[openshell.drivers.docker]`) |
-| `/opt/homebrew/var/openshell/gateway.toml` | Homebrew's active gateway config read by `openshell-gateway` (must contain `allow_driver_config = true`) |
+| `/opt/homebrew/var/openshell/gateway.toml` (macOS Apple Silicon) or `/usr/local/var/openshell/gateway.toml` (macOS Intel) | Homebrew's active gateway config read by `sh.brew.openshell` (must enable `allow_driver_config = true`) |
+| `~/.config/openshell/gateway.toml` (Linux; also `$XDG_CONFIG_HOME/openshell/gateway.toml`, `/etc/openshell/gateway.toml`, or `gateway.d/*.toml` drop-ins) | Linux active gateway config read by the `openshell-gateway` `systemd` user service (must enable `allow_driver_config = true`) |
 | `~/.config/dotdev/openshell/policy.yaml` | Global baseline OpenShell sandbox policy |
 | `~/.config/dotdev/openshell/sessions.json` | Persistent Mission Control HMAC signing key and active paired device sessions |
 | `~/.config/dotdev/openshell/agent-metrics.json` | Idempotent per-turn agent token, context, cost, tool, and diff metrics rollup (no prompts or secrets) |
@@ -75,7 +76,7 @@ creds:
 |---|---|---|
 | `sandbox_name` | `dotdev-openshell` | Default sandbox name when no workspace is specified |
 | `image` | Release GHCR tag or `dotdev/openshell-agent:latest` | Base image tag (run `dotdev rebuild` after changing) |
-| `gateway_port` | `8080` | Legacy/unused in v2 (retained for backward compatibility with existing `config.json` files; v2 uses Homebrew's mTLS gateway on port `17670`) |
+| `gateway_port` | `8080` | Legacy/unused in v2 (retained for backward compatibility with existing `config.json` files; v2 uses the local Homebrew or `systemd` mTLS gateway on port `17670`) |
 | `workspace_volume` | `dotdev-openshell-workspace` | Legacy/unused in v2 (retained for backward compatibility with existing `config.json` files; v2 uses per-workspace `projects`/`config` volumes) |
 | `allow_hosts` | Built-in baseline | Comma-separated list; `dotdev config set allow_hosts` replaces custom hosts, while `LoadConfigFrom` (`mergeDefaultAllowHosts`) automatically retains/merges built-in `defaultAllowHosts` on load so upgrades never break built-in agent CLIs (`opencode`, `agy`, `copilot`) or GitHub access |
 | `allow_registries` | `false` | `true` or `false` |

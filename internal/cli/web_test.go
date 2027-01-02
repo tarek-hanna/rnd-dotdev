@@ -207,3 +207,27 @@ func TestListenLoopbackWebAndBanner(t *testing.T) {
 		}
 	}
 }
+
+func TestBrowserOpenerForOS(t *testing.T) {
+	cases := []struct {
+		name           string
+		goos           string
+		display        string
+		waylandDisplay string
+		want           string
+	}{
+		{"darwin", "darwin", "", "", "open"},
+		{"linux headless", "linux", "", "", ""},
+		{"linux x11", "linux", ":0", "", "xdg-open"},
+		{"linux wayland", "linux", "", "wayland-0", "xdg-open"},
+		{"linux both", "linux", ":0", "wayland-0", "xdg-open"},
+		{"unsupported", "freebsd", ":0", "", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := browserOpenerForOS(tc.goos, tc.display, tc.waylandDisplay); got != tc.want {
+				t.Fatalf("browserOpenerForOS(%q, %q, %q) = %q, want %q", tc.goos, tc.display, tc.waylandDisplay, got, tc.want)
+			}
+		})
+	}
+}
