@@ -430,9 +430,11 @@ func (m *Manager) loadPersistedSessions() error {
 		for k, v := range sum.Metrics.ToolCounts {
 			toolCounts[k] = v
 		}
+		cfgOpts, _ := m.store.LoadConfigOptions(sum.Workspace, sum.ID)
 		rt := &sessionRuntime{
 			summary:          sum,
 			driver:           drv,
+			configOptions:    cfgOpts,
 			seq:              lastSeq,
 			nextTurnNum:      max(sum.Metrics.Turns, len(turns)),
 			turnsByID:        turnsMap,
@@ -486,6 +488,9 @@ func (m *Manager) LaunchSession(ctx context.Context, workspace string, req Launc
 	}
 	if existingID := m.findActiveTrackedByNativeLocked(workspace, agentKind, resumeNativeID); existingID != "" {
 		m.mu.Unlock()
+		if err := m.applyLaunchModel(ctx, workspace, existingID, req.Model); err != nil {
+			return nil, err
+		}
 		if strings.TrimSpace(req.Prompt) != "" {
 			if err := m.SendPrompt(ctx, workspace, existingID, PromptRequest{Prompt: req.Prompt}); err != nil {
 				return nil, err
@@ -560,6 +565,9 @@ func (m *Manager) LaunchSession(ctx context.Context, workspace string, req Launc
 		slotReserved = false
 		m.mu.Unlock()
 		m.stopRuntime(rt)
+		if err := m.applyLaunchModel(ctx, workspace, existingID, req.Model); err != nil {
+			return nil, err
+		}
 		if strings.TrimSpace(req.Prompt) != "" {
 			if err := m.SendPrompt(ctx, workspace, existingID, PromptRequest{Prompt: req.Prompt}); err != nil {
 				return nil, err
@@ -579,11 +587,18 @@ func (m *Manager) LaunchSession(ctx context.Context, workspace string, req Launc
 	m.emitEventLocked(rt, EventSessionStatus, "", map[string]any{
 		"status": string(StatusIdle),
 	})
+	if len(rt.configOptions) > 0 {
+		_ = m.store.SaveConfigOptions(workspace, id, cloneConfigOptions(rt.configOptions))
+	}
 	_ = m.store.UpsertSession(cloneSummary(rt.summary))
 	sumCopy := cloneSummary(rt.summary)
 	rt.mu.Unlock()
 
 	m.broadcastFleet("session.created", &sumCopy)
+
+	if err := m.applyLaunchModel(ctx, workspace, id, req.Model); err != nil {
+		return nil, err
+	}
 
 	if strings.TrimSpace(req.Prompt) != "" {
 		if err := m.SendPrompt(ctx, workspace, id, PromptRequest{Prompt: req.Prompt}); err != nil {
@@ -592,6 +607,29 @@ func (m *Manager) LaunchSession(ctx context.Context, workspace string, req Launc
 	}
 
 	return m.GetSession(workspace, id, 0)
+}
+
+func (m *Manager) applyLaunchModel(ctx context.Context, workspace, sessionID, rawModel string) error {
+	model := strings.TrimSpace(rawModel)
+	if model == "" {
+		return nil
+	}
+	modelConfigID := "model"
+	if rt, err := m.lookupSession(workspace, sessionID); err == nil {
+		rt.mu.Lock()
+		for _, opt := range rt.configOptions {
+			if strings.EqualFold(opt.Category, "model") && opt.ID != "" {
+				modelConfigID = opt.ID
+				break
+			}
+		}
+		rt.mu.Unlock()
+	}
+	_, err := m.SetConfigOption(ctx, workspace, sessionID, ConfigUpdateRequest{
+		ConfigID: modelConfigID,
+		Value:    model,
+	})
+	return err
 }
 
 func (m *Manager) attachProcess(ctx context.Context, rt *sessionRuntime, resumeNativeID string) error {
@@ -723,6 +761,15 @@ func (m *Manager) attachProcess(ctx context.Context, rt *sessionRuntime, resumeN
 	}
 	if len(cfgOpts) > 0 {
 		rt.configOptions = cfgOpts
+	} else if model != "" || mode != "" {
+		for i := range rt.configOptions {
+			if model != "" && (strings.EqualFold(rt.configOptions[i].Category, "model") || strings.EqualFold(rt.configOptions[i].ID, "model")) {
+				rt.configOptions[i].Value = model
+			}
+			if mode != "" && (strings.EqualFold(rt.configOptions[i].Category, "mode") || strings.EqualFold(rt.configOptions[i].ID, "mode")) {
+				rt.configOptions[i].Value = mode
+			}
+		}
 	}
 	if model != "" {
 		rt.summary.Model = model
@@ -821,8 +868,7 @@ func (m *Manager) GetSession(workspace, id string, afterSeq int64) (*SessionDeta
 		return elicits[i].CreatedAt.Before(elicits[j].CreatedAt)
 	})
 
-	cfgOpts := make([]ConfigOption, len(rt.configOptions))
-	copy(cfgOpts, rt.configOptions)
+	cfgOpts := cloneConfigOptions(rt.configOptions)
 
 	return &SessionDetail{
 		SessionSummary:         cloneSummary(rt.summary),
@@ -832,6 +878,98 @@ func (m *Manager) GetSession(workspace, id string, afterSeq int64) (*SessionDeta
 		ConfigOptions:          cfgOpts,
 		ResumeCommand:          rt.driver.ResumeCommand(rt.summary.Workspace, rt.summary.NativeSessionID),
 	}, nil
+}
+
+func (m *Manager) ensureAttached(ctx context.Context, rt *sessionRuntime) (*ACPClient, string, error) {
+	for {
+		rt.mu.Lock()
+		if rt.summary.Status == StatusArchived {
+			rt.mu.Unlock()
+			return nil, "", fmt.Errorf("%w: session is archived", ErrConflict)
+		}
+		if rt.client != nil && !rt.attaching {
+			client := rt.client
+			nativeID := rt.summary.NativeSessionID
+			rt.mu.Unlock()
+			return client, nativeID, nil
+		}
+		if rt.attaching {
+			waitCh := rt.attachDone
+			rt.mu.Unlock()
+			select {
+			case <-waitCh:
+				continue
+			case <-ctx.Done():
+				return nil, "", ctx.Err()
+			}
+		}
+
+		// Claim per-session reattachment before reserving a manager spawn slot so
+		// concurrent callers never spawn duplicate child processes.
+		attachDone := make(chan struct{})
+		rt.attaching = true
+		rt.attachDone = attachDone
+		workspace := rt.summary.Workspace
+		sessionID := rt.summary.ID
+		resumeID := rt.summary.NativeSessionID
+		rt.mu.Unlock()
+
+		m.mu.Lock()
+		if m.closed {
+			m.mu.Unlock()
+			rt.mu.Lock()
+			rt.attaching = false
+			rt.attachDone = nil
+			close(attachDone)
+			rt.mu.Unlock()
+			return nil, "", fmt.Errorf("%w: agent manager is closed", ErrConflict)
+		}
+		if err := m.reserveSpawnSlotLocked(workspace); err != nil {
+			m.mu.Unlock()
+			rt.mu.Lock()
+			rt.attaching = false
+			rt.attachDone = nil
+			close(attachDone)
+			rt.mu.Unlock()
+			return nil, "", err
+		}
+		m.mu.Unlock()
+
+		attachErr := m.attachProcess(ctx, rt, resumeID)
+
+		// Atomically release the spawn slot and clear rt.attaching while keeping lock
+		// order strictly m.mu -> rt.mu.
+		m.mu.Lock()
+		closed := m.closed
+		m.releaseSpawnSlotLocked(workspace)
+		rt.mu.Lock()
+		rt.attaching = false
+		rt.attachDone = nil
+		close(attachDone)
+		rt.mu.Unlock()
+		m.mu.Unlock()
+
+		if attachErr != nil {
+			return nil, "", attachErr
+		}
+		if closed {
+			m.stopRuntime(rt)
+			return nil, "", fmt.Errorf("%w: agent manager is closed", ErrConflict)
+		}
+
+		rt.mu.Lock()
+		if len(rt.configOptions) > 0 {
+			_ = m.store.SaveConfigOptions(workspace, sessionID, cloneConfigOptions(rt.configOptions))
+		}
+		_ = m.store.UpsertSession(cloneSummary(rt.summary))
+		client := rt.client
+		nativeID := rt.summary.NativeSessionID
+		rt.mu.Unlock()
+
+		if client != nil {
+			return client, nativeID, nil
+		}
+	}
 }
 
 // SendPrompt submits a user prompt to an idle session (reattaching if needed),
@@ -897,67 +1035,10 @@ func (m *Manager) SendPrompt(ctx context.Context, workspace, id string, req Prom
 		if rt.client != nil && !rt.attaching {
 			break
 		}
-
-		if rt.attaching {
-			waitCh := rt.attachDone
-			rt.mu.Unlock()
-			select {
-			case <-waitCh:
-				continue
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-		}
-
-		// Claim per-session reattachment before reserving a manager spawn slot so
-		// concurrent prompts never spawn duplicate child processes.
-		attachDone := make(chan struct{})
-		rt.attaching = true
-		rt.attachDone = attachDone
-		resumeID := rt.summary.NativeSessionID
 		rt.mu.Unlock()
 
-		m.mu.Lock()
-		if m.closed {
-			m.mu.Unlock()
-			rt.mu.Lock()
-			rt.attaching = false
-			rt.attachDone = nil
-			close(attachDone)
-			rt.mu.Unlock()
-			return fmt.Errorf("%w: agent manager is closed", ErrConflict)
-		}
-		if err := m.reserveSpawnSlotLocked(workspace); err != nil {
-			m.mu.Unlock()
-			rt.mu.Lock()
-			rt.attaching = false
-			rt.attachDone = nil
-			close(attachDone)
-			rt.mu.Unlock()
+		if _, _, err := m.ensureAttached(ctx, rt); err != nil {
 			return err
-		}
-		m.mu.Unlock()
-
-		attachErr := m.attachProcess(ctx, rt, resumeID)
-
-		// Atomically release the spawn slot and clear rt.attaching while keeping lock
-		// order strictly m.mu -> rt.mu.
-		m.mu.Lock()
-		closed := m.closed
-		m.releaseSpawnSlotLocked(workspace)
-		rt.mu.Lock()
-		rt.attaching = false
-		rt.attachDone = nil
-		close(attachDone)
-		rt.mu.Unlock()
-		m.mu.Unlock()
-
-		if attachErr != nil {
-			return attachErr
-		}
-		if closed {
-			m.stopRuntime(rt)
-			return fmt.Errorf("%w: agent manager is closed", ErrConflict)
 		}
 	}
 
@@ -1311,7 +1392,9 @@ func (m *Manager) SetConfigOption(ctx context.Context, workspace, id string, req
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if strings.TrimSpace(req.ConfigID) == "" || strings.TrimSpace(req.Value) == "" {
+	req.ConfigID = strings.TrimSpace(req.ConfigID)
+	req.Value = strings.TrimSpace(req.Value)
+	if req.ConfigID == "" || req.Value == "" {
 		return nil, fmt.Errorf("%w: configId and value are required", ErrInvalidInput)
 	}
 	rt, err := m.lookupSession(workspace, id)
@@ -1324,19 +1407,57 @@ func (m *Manager) SetConfigOption(ctx context.Context, workspace, id string, req
 		rt.mu.Unlock()
 		return nil, fmt.Errorf("%w: cannot configure an archived session", ErrConflict)
 	}
-	client := rt.client
-	nativeID := rt.summary.NativeSessionID
 	rt.mu.Unlock()
 
-	if client == nil {
-		return nil, fmt.Errorf("%w: session has no active transport", ErrConflict)
+	client, nativeID, err := m.ensureAttached(ctx, rt)
+	if err != nil {
+		return nil, err
 	}
+
+	isModel := strings.EqualFold(req.ConfigID, "model")
+	isMode := strings.EqualFold(req.ConfigID, "mode")
+	rt.mu.Lock()
+	for _, opt := range rt.configOptions {
+		if opt.ID == req.ConfigID {
+			if strings.EqualFold(opt.Category, "model") {
+				isModel = true
+			} else if strings.EqualFold(opt.Category, "mode") {
+				isMode = true
+			}
+			break
+		}
+	}
+	rt.mu.Unlock()
 
 	resRaw, err := client.Call(ctx, "session/set_config_option", map[string]any{
 		"sessionId": nativeID,
 		"configId":  req.ConfigID,
 		"value":     req.Value,
 	})
+	if err != nil && ctx.Err() == nil {
+		setCfgErr := err
+		if isModel {
+			var fallbackErr error
+			resRaw, fallbackErr = client.Call(ctx, "session/set_model", map[string]any{
+				"sessionId": nativeID,
+				"modelId":   req.Value,
+			})
+			if fallbackErr != nil {
+				return nil, fmt.Errorf("acp session/set_config_option failed (%w); fallback session/set_model failed: %v", setCfgErr, fallbackErr)
+			}
+			err = nil
+		} else if isMode {
+			var fallbackErr error
+			resRaw, fallbackErr = client.Call(ctx, "session/set_mode", map[string]any{
+				"sessionId": nativeID,
+				"modeId":    req.Value,
+			})
+			if fallbackErr != nil {
+				return nil, fmt.Errorf("acp session/set_config_option failed (%w); fallback session/set_mode failed: %v", setCfgErr, fallbackErr)
+			}
+			err = nil
+		}
+	}
 	if err != nil {
 		return nil, fmt.Errorf("acp session/set_config_option failed: %w", err)
 	}
@@ -1365,12 +1486,18 @@ func (m *Manager) SetConfigOption(ctx context.Context, workspace, id string, req
 			}
 		}
 		if !updated {
-			if strings.EqualFold(req.ConfigID, "model") {
+			if isModel {
 				model = req.Value
-			} else if strings.EqualFold(req.ConfigID, "mode") {
+			} else if isMode {
 				mode = req.Value
 			}
 		}
+	}
+	if model == "" && isModel {
+		model = req.Value
+	}
+	if mode == "" && isMode {
+		mode = req.Value
 	}
 	if model != "" {
 		rt.summary.Model = model
@@ -1378,15 +1505,28 @@ func (m *Manager) SetConfigOption(ctx context.Context, workspace, id string, req
 	if mode != "" {
 		rt.summary.Mode = mode
 	}
+	if rt.summary.Status == StatusFailed {
+		rt.summary.Status = StatusIdle
+		rt.summary.LastError = ""
+		rt.summary.NeedsLogin = false
+		rt.summary.LoginCommand = ""
+		m.emitEventLocked(rt, EventSessionStatus, "", map[string]any{
+			"status": string(StatusIdle),
+		})
+	}
 	rt.summary.UpdatedAt = time.Now().UTC()
 	rt.lastActivity = rt.summary.UpdatedAt
+	cfgCopy := cloneConfigOptions(rt.configOptions)
 	m.emitEventLocked(rt, EventConfigUpdated, "", map[string]any{
 		"model":   rt.summary.Model,
 		"mode":    rt.summary.Mode,
-		"options": rt.configOptions,
+		"options": cfgCopy,
 	})
-	_ = m.store.UpsertSession(cloneSummary(rt.summary))
+	if len(cfgCopy) > 0 {
+		_ = m.store.SaveConfigOptions(workspace, id, cfgCopy)
+	}
 	sumCopy := cloneSummary(rt.summary)
+	_ = m.store.UpsertSession(sumCopy)
 	rt.mu.Unlock()
 
 	m.broadcastFleet("session.updated", &sumCopy)
@@ -2009,10 +2149,21 @@ func (m *Manager) handleNotification(rt *sessionRuntime, method string, params j
 	case "current_mode_update":
 		if mode := firstString(update, "currentModeId", "modeId", "mode"); mode != "" {
 			rt.summary.Mode = mode
+			updatedCfg := false
+			for i := range rt.configOptions {
+				if strings.EqualFold(rt.configOptions[i].Category, "mode") || strings.EqualFold(rt.configOptions[i].ID, "mode") {
+					rt.configOptions[i].Value = mode
+					updatedCfg = true
+					break
+				}
+			}
 			rt.summary.UpdatedAt = time.Now().UTC()
 			m.emitEventLocked(rt, EventConfigUpdated, turnID, map[string]any{
 				"mode": mode,
 			})
+			if updatedCfg {
+				_ = m.store.SaveConfigOptions(rt.summary.Workspace, rt.summary.ID, cloneConfigOptions(rt.configOptions))
+			}
 			_ = m.store.UpsertSession(cloneSummary(rt.summary))
 			sumCopy := cloneSummary(rt.summary)
 			broadcastSum = &sumCopy
@@ -2030,11 +2181,15 @@ func (m *Manager) handleNotification(rt *sessionRuntime, method string, params j
 			rt.summary.Mode = mode
 		}
 		rt.summary.UpdatedAt = time.Now().UTC()
+		cfgCopy := cloneConfigOptions(rt.configOptions)
 		m.emitEventLocked(rt, EventConfigUpdated, turnID, map[string]any{
 			"model":   rt.summary.Model,
 			"mode":    rt.summary.Mode,
-			"options": rt.configOptions,
+			"options": cfgCopy,
 		})
+		if len(cfgCopy) > 0 {
+			_ = m.store.SaveConfigOptions(rt.summary.Workspace, rt.summary.ID, cfgCopy)
+		}
 		_ = m.store.UpsertSession(cloneSummary(rt.summary))
 		sumCopy := cloneSummary(rt.summary)
 		broadcastSum = &sumCopy
@@ -2773,9 +2928,11 @@ func parseSessionConfig(res map[string]any) ([]ConfigOption, string, string) {
 		return nil, "", ""
 	}
 	var (
-		opts  []ConfigOption
-		model string
-		mode  string
+		opts        []ConfigOption
+		model       string
+		mode        string
+		hasModelOpt bool
+		hasModeOpt  bool
 	)
 	if rawOpts, ok := res["configOptions"].([]any); ok {
 		for _, item := range rawOpts {
@@ -2809,23 +2966,91 @@ func parseSessionConfig(res map[string]any) ([]ConfigOption, string, string) {
 			}
 			if co.ID != "" {
 				opts = append(opts, co)
-				if strings.EqualFold(co.Category, "model") && co.Value != "" {
-					model = co.Value
+				if strings.EqualFold(co.Category, "model") || strings.EqualFold(co.ID, "model") {
+					hasModelOpt = true
+					if co.Value != "" {
+						model = co.Value
+					}
 				}
-				if strings.EqualFold(co.Category, "mode") && co.Value != "" {
-					mode = co.Value
+				if strings.EqualFold(co.Category, "mode") || strings.EqualFold(co.ID, "mode") {
+					hasModeOpt = true
+					if co.Value != "" {
+						mode = co.Value
+					}
 				}
 			}
 		}
 	}
 	if modelsMap := asMap(res["models"]); modelsMap != nil {
-		if m := firstString(modelsMap, "currentModelId", "current", "model"); m != "" {
-			model = m
+		currentModelID := firstString(modelsMap, "currentModelId", "current", "model")
+		if currentModelID != "" && model == "" {
+			model = currentModelID
+		}
+		if !hasModelOpt {
+			if rawModels, ok := modelsMap["availableModels"].([]any); ok && len(rawModels) > 0 {
+				choices := make([]ConfigChoice, 0, len(rawModels))
+				for _, item := range rawModels {
+					cm := asMap(item)
+					if cm == nil {
+						continue
+					}
+					val := firstString(cm, "modelId", "id", "value")
+					if val == "" {
+						continue
+					}
+					lbl := firstString(cm, "name", "label", "modelId", "id", "value")
+					choices = append(choices, ConfigChoice{
+						Value:       val,
+						Label:       lbl,
+						Description: firstString(cm, "description"),
+					})
+				}
+				if len(choices) > 0 {
+					opts = append(opts, ConfigOption{
+						ID:       "model",
+						Name:     "Model",
+						Category: "model",
+						Value:    currentModelID,
+						Options:  choices,
+					})
+				}
+			}
 		}
 	}
 	if modesMap := asMap(res["modes"]); modesMap != nil {
-		if md := firstString(modesMap, "currentModeId", "current", "mode"); md != "" {
-			mode = md
+		currentModeID := firstString(modesMap, "currentModeId", "current", "mode")
+		if currentModeID != "" && mode == "" {
+			mode = currentModeID
+		}
+		if !hasModeOpt {
+			if rawModes, ok := modesMap["availableModes"].([]any); ok && len(rawModes) > 0 {
+				choices := make([]ConfigChoice, 0, len(rawModes))
+				for _, item := range rawModes {
+					cm := asMap(item)
+					if cm == nil {
+						continue
+					}
+					val := firstString(cm, "id", "modeId", "value")
+					if val == "" {
+						continue
+					}
+					lbl := firstString(cm, "name", "label", "id", "modeId", "value")
+					choices = append(choices, ConfigChoice{
+						Value:       val,
+						Label:       lbl,
+						Description: firstString(cm, "description"),
+					})
+				}
+				if len(choices) > 0 {
+					opts = append(opts, ConfigOption{
+						ID:       "mode",
+						Name:     "Mode",
+						Category: "mode",
+						Value:    currentModeID,
+						Options:  choices,
+					})
+				}
+			}
 		}
 	}
 	if model == "" {
@@ -2965,6 +3190,18 @@ func cloneSummary(s SessionSummary) SessionSummary {
 			tc[k] = v
 		}
 		out.Metrics.ToolCounts = tc
+	}
+	return out
+}
+
+func cloneConfigOptions(opts []ConfigOption) []ConfigOption {
+	out := make([]ConfigOption, len(opts))
+	for i, o := range opts {
+		out[i] = o
+		if len(o.Options) > 0 {
+			out[i].Options = make([]ConfigChoice, len(o.Options))
+			copy(out[i].Options, o.Options)
+		}
 	}
 	return out
 }

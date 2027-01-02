@@ -86,6 +86,17 @@ func (s *Store) journalPath(workspace, sessionID string) (string, error) {
 	return filepath.Join(dir, "agent-journals", sessionID+".jsonl"), nil
 }
 
+func (s *Store) configOptionsPath(workspace, sessionID string) (string, error) {
+	if err := ValidateSessionID(sessionID); err != nil {
+		return "", err
+	}
+	dir, err := s.workspaceDir(workspace)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "agent-journals", sessionID+".config.json"), nil
+}
+
 func (s *Store) metricsPath() string {
 	return filepath.Join(s.baseDir, "agent-metrics.json")
 }
@@ -214,7 +225,58 @@ func (s *Store) DeleteSession(workspace, sessionID string) error {
 	if err := os.Remove(jp); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("remove session journal %s: %w", jp, err)
 	}
+	cp, err := s.configOptionsPath(workspace, sessionID)
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(cp); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove session config options %s: %w", cp, err)
+	}
 	return nil
+}
+
+// SaveConfigOptions atomically persists per-session ACP config options (0600).
+func (s *Store) SaveConfigOptions(workspace, sessionID string, opts []ConfigOption) error {
+	p, err := s.configOptionsPath(workspace, sessionID)
+	if err != nil {
+		return err
+	}
+	if opts == nil {
+		opts = []ConfigOption{}
+	}
+	data, err := json.MarshalIndent(opts, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal session config options: %w", err)
+	}
+	data = append(data, '\n')
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return writeFileAtomic(p, data, 0o600)
+}
+
+// LoadConfigOptions reads persisted per-session ACP config options, returning nil, nil if absent.
+func (s *Store) LoadConfigOptions(workspace, sessionID string) ([]ConfigOption, error) {
+	p, err := s.configOptionsPath(workspace, sessionID)
+	if err != nil {
+		return nil, err
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	data, err := os.ReadFile(p)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("read session config options %s: %w", p, err)
+	}
+	var opts []ConfigOption
+	if err := json.Unmarshal(data, &opts); err != nil {
+		return nil, fmt.Errorf("parse session config options %s: %w", p, err)
+	}
+	return opts, nil
 }
 
 // ListAllSessions loads all persisted SessionSummary records across every workspace.

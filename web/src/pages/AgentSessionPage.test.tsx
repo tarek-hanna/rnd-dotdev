@@ -1,6 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentSessionDetail, AgentSessionMetrics, NormalizedAgentEvent } from "../api/types";
-import { applyStreamEvent, computeMetricsBaseline } from "./AgentSessionPage";
+import { AuthProvider } from "../context/AuthContext";
+import { RouterProvider } from "../context/RouterContext";
+import { ToastProvider } from "../context/ToastContext";
+import { AgentSessionPage, applyStreamEvent, computeMetricsBaseline } from "./AgentSessionPage";
 
 function makeMetrics(overrides: Partial<AgentSessionMetrics> = {}): AgentSessionMetrics {
   return {
@@ -266,5 +270,291 @@ describe("AgentSessionPage live metrics.turn aggregation", () => {
     // Also verify standalone applyStreamEvent without explicit baseline produces identical totals.
     const standalone = applyStreamEvent(applyStreamEvent(initial, turn2Snap1), turn2Snap2);
     expect(standalone.metrics).toEqual(after2.metrics);
+  });
+});
+
+function resolveRequestUrl(input: RequestInfo | URL): string {
+  if (typeof input === "string") {
+    return input;
+  }
+  if (input instanceof URL) {
+    return input.toString();
+  }
+  return input.url;
+}
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+function mockMatchMedia(coarsePointer: boolean) {
+  Object.defineProperty(window, "matchMedia", {
+    writable: true,
+    configurable: true,
+    value: vi.fn().mockImplementation((query: string) => ({
+      matches: query === "(pointer: coarse)" ? coarsePointer : false,
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })),
+  });
+}
+
+function renderSessionPage() {
+  return render(
+    <RouterProvider>
+      <AuthProvider>
+        <ToastProvider>
+          <AgentSessionPage workspaceName="api-service" sessionId="sess-1" />
+        </ToastProvider>
+      </AuthProvider>
+    </RouterProvider>,
+  );
+}
+
+describe("AgentSessionPage UI rendering, composer, and model selection", () => {
+  beforeEach(() => {
+    Element.prototype.scrollIntoView = vi.fn();
+    mockMatchMedia(false);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("renders assistant messages with Markdown (headings, bold, code block, GFM table)", async () => {
+    const markdownReply = [
+      "## Summary",
+      "",
+      "Updated **auth middleware** cleanly.",
+      "",
+      "```go",
+      "func Handle() error { return nil }",
+      "```",
+      "",
+      "| File | Result |",
+      "| --- | --- |",
+      "| auth.go | Passed |",
+    ].join("\n");
+
+    const session = makeDetail({
+      status: "idle",
+      events: [
+        {
+          seq: 1,
+          type: "message.complete",
+          timestamp: "2027-01-01T10:00:01Z",
+          data: { role: "user", text: "Line one\nLine two" },
+        },
+        {
+          seq: 2,
+          type: "message.complete",
+          timestamp: "2027-01-01T10:00:02Z",
+          data: { role: "assistant", text: markdownReply },
+        },
+      ],
+    });
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = resolveRequestUrl(input);
+      if (url.endsWith("/api/auth/me")) {
+        return jsonResponse({
+          authenticated: true,
+          readOnly: false,
+          hostCapabilities: { editors: false },
+        });
+      }
+      if (url.endsWith("/api/workspaces/api-service/agents/sessions/sess-1")) {
+        return jsonResponse(session);
+      }
+      if (url.endsWith("/api/workspaces/api-service/agents/sessions/sess-1/diff")) {
+        return jsonResponse({
+          workdir: session.workdir,
+          status: "",
+          diff: "",
+          truncated: false,
+          filesChanged: 0,
+          linesAdded: 0,
+          linesRemoved: 0,
+        });
+      }
+      return jsonResponse({ error: `unexpected ${url}` }, 404);
+    });
+
+    renderSessionPage();
+
+    expect(await screen.findByRole("heading", { level: 2, name: "Summary" })).toBeInTheDocument();
+    expect(screen.getByText("auth middleware").tagName).toBe("STRONG");
+    expect(screen.getByText("go")).toBeInTheDocument();
+    expect(screen.getByText("func Handle() error { return nil }")).toBeInTheDocument();
+    expect(screen.getByRole("table")).toBeInTheDocument();
+    expect(screen.getByRole("cell", { name: "auth.go" })).toBeInTheDocument();
+    expect(screen.getByRole("cell", { name: "Passed" })).toBeInTheDocument();
+  });
+
+  it("submits on Enter on desktop, keeps newline on Shift+Enter, and skips Enter submit on coarse pointer", async () => {
+    const promptBodies: unknown[] = [];
+    const session = makeDetail({ status: "idle" });
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = resolveRequestUrl(input);
+      if (url.endsWith("/api/auth/me")) {
+        return jsonResponse({
+          authenticated: true,
+          readOnly: false,
+          hostCapabilities: { editors: false },
+        });
+      }
+      if (url.endsWith("/api/workspaces/api-service/agents/sessions/sess-1")) {
+        return jsonResponse(session);
+      }
+      if (url.endsWith("/api/workspaces/api-service/agents/sessions/sess-1/diff")) {
+        return jsonResponse({
+          workdir: session.workdir,
+          status: "",
+          diff: "",
+          truncated: false,
+          filesChanged: 0,
+          linesAdded: 0,
+          linesRemoved: 0,
+        });
+      }
+      if (
+        url.endsWith("/api/workspaces/api-service/agents/sessions/sess-1/prompt") &&
+        init?.method === "POST"
+      ) {
+        promptBodies.push(JSON.parse(String(init.body)));
+        return jsonResponse({ status: "ok", turnId: "turn-1" });
+      }
+      return jsonResponse({ error: `unexpected ${url}` }, 404);
+    });
+
+    renderSessionPage();
+
+    const textarea = await screen.findByLabelText("Prompt message");
+
+    // Shift+Enter should NOT submit on desktop
+    fireEvent.change(textarea, { target: { value: "Line 1" } });
+    fireEvent.keyDown(textarea, { key: "Enter", shiftKey: true });
+    expect(promptBodies).toHaveLength(0);
+
+    // Plain Enter submits on desktop
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    await waitFor(() => {
+      expect(promptBodies).toEqual([{ prompt: "Line 1" }]);
+    });
+
+    // Coarse pointer (mobile touch keyboard) lets plain Enter insert newline without submitting
+    mockMatchMedia(true);
+    fireEvent.change(textarea, { target: { value: "Mobile draft" } });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    expect(promptBodies).toHaveLength(1);
+  });
+
+  it("renders model selector in composer toolbar, flags unknown model, and patches config on switch", async () => {
+    const patchBodies: unknown[] = [];
+    const session = makeDetail({
+      status: "failed",
+      model: "MODEL_PLACEHOLDER_M532",
+      lastError: "Unknown model: MODEL_PLACEHOLDER_M532",
+      configOptions: [
+        {
+          id: "model",
+          category: "model",
+          label: "Model",
+          currentValue: "MODEL_PLACEHOLDER_M532",
+          options: [
+            { value: "gemini-2.5-pro", label: "Gemini 2.5 Pro" },
+            { value: "claude-sonnet-4", label: "Claude Sonnet 4" },
+          ],
+        },
+        {
+          id: "thought_level",
+          category: "thought_level",
+          label: "Thinking",
+          currentValue: "medium",
+          options: [
+            { value: "low", label: "Low" },
+            { value: "medium", label: "Medium" },
+          ],
+        },
+      ],
+    });
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = resolveRequestUrl(input);
+      if (url.endsWith("/api/auth/me")) {
+        return jsonResponse({
+          authenticated: true,
+          readOnly: false,
+          hostCapabilities: { editors: false },
+        });
+      }
+      if (url.endsWith("/api/workspaces/api-service/agents/sessions/sess-1")) {
+        return jsonResponse(session);
+      }
+      if (url.endsWith("/api/workspaces/api-service/agents/sessions/sess-1/diff")) {
+        return jsonResponse({
+          workdir: session.workdir,
+          status: "",
+          diff: "",
+          truncated: false,
+          filesChanged: 0,
+          linesAdded: 0,
+          linesRemoved: 0,
+        });
+      }
+      if (
+        url.endsWith("/api/workspaces/api-service/agents/sessions/sess-1/config") &&
+        init?.method === "PATCH"
+      ) {
+        const body = JSON.parse(String(init.body)) as { configId: string; value: string };
+        patchBodies.push(body);
+        return jsonResponse({
+          ...session,
+          model: body.value,
+          configOptions: session.configOptions.map((opt) =>
+            opt.id === body.configId ? { ...opt, currentValue: body.value } : opt,
+          ),
+        });
+      }
+      return jsonResponse({ error: `unexpected ${url}` }, 404);
+    });
+
+    renderSessionPage();
+
+    const quickBar = await screen.findByLabelText("Session quick settings");
+    const modelSelect = within(quickBar).getByLabelText("Model") as HTMLSelectElement;
+
+    expect(modelSelect.value).toBe("MODEL_PLACEHOLDER_M532");
+    expect(modelSelect.className).toContain("border-amber-500/70");
+
+    const unknownOption = within(modelSelect).getByRole("option", {
+      name: "Unknown (MODEL_PLACEHOLDER_M532) — select a valid option",
+    }) as HTMLOptionElement;
+    expect(unknownOption.disabled).toBe(true);
+
+    // Inline recovery hint should appear in the unknown-model error banner
+    expect(
+      screen.getByText("Pick a supported model in the selector below and resend your prompt."),
+    ).toBeInTheDocument();
+
+    // Switching even to the first valid option must trigger PATCH .../config
+    fireEvent.change(modelSelect, { target: { value: "gemini-2.5-pro" } });
+
+    await waitFor(() => {
+      expect(patchBodies).toEqual([{ configId: "model", value: "gemini-2.5-pro" }]);
+    });
+
+    await waitFor(() => {
+      expect(modelSelect.value).toBe("gemini-2.5-pro");
+    });
   });
 });
