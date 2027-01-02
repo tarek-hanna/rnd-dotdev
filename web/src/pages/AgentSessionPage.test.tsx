@@ -4,7 +4,12 @@ import type { AgentSessionDetail, AgentSessionMetrics, NormalizedAgentEvent } fr
 import { AuthProvider } from "../context/AuthContext";
 import { RouterProvider } from "../context/RouterContext";
 import { ToastProvider } from "../context/ToastContext";
-import { AgentSessionPage, applyStreamEvent, computeMetricsBaseline } from "./AgentSessionPage";
+import {
+  AgentSessionPage,
+  applyStreamEvent,
+  computeMetricsBaseline,
+  mergeConfigUpdateSnapshot,
+} from "./AgentSessionPage";
 
 function makeMetrics(overrides: Partial<AgentSessionMetrics> = {}): AgentSessionMetrics {
   return {
@@ -270,6 +275,76 @@ describe("AgentSessionPage live metrics.turn aggregation", () => {
     // Also verify standalone applyStreamEvent without explicit baseline produces identical totals.
     const standalone = applyStreamEvent(applyStreamEvent(initial, turn2Snap1), turn2Snap2);
     expect(standalone.metrics).toEqual(after2.metrics);
+  });
+
+  it("clears lastError, needsLogin, and loginCommand on recovery stream events", () => {
+    const errored = makeDetail({
+      status: "failed",
+      lastError: "unknown model key MODEL_PLACEHOLDER_M532: model not found",
+      needsLogin: true,
+      loginCommand: "dotdev agent -w api-service agy",
+    });
+
+    const recoveredViaStatus = applyStreamEvent(errored, {
+      seq: 5,
+      type: "session.status",
+      timestamp: "2027-01-01T10:02:00Z",
+      data: {
+        status: "idle",
+        lastError: "",
+        needsLogin: false,
+        loginCommand: "",
+      },
+    });
+    expect(recoveredViaStatus.status).toBe("idle");
+    expect(recoveredViaStatus.lastError).toBe("");
+    expect(recoveredViaStatus.needsLogin).toBe(false);
+    expect(recoveredViaStatus.loginCommand).toBe("");
+
+    const recoveredViaConfig = applyStreamEvent(
+      makeDetail({
+        status: "idle",
+        lastError: "unknown model key MODEL_PLACEHOLDER_M532: model not found",
+      }),
+      {
+        seq: 6,
+        type: "config.updated",
+        timestamp: "2027-01-01T10:03:00Z",
+        data: {
+          model: "gemini-4-neon",
+          lastError: "",
+          needsLogin: false,
+          loginCommand: "",
+        },
+      },
+    );
+    expect(recoveredViaConfig.model).toBe("gemini-4-neon");
+    expect(recoveredViaConfig.lastError).toBe("");
+  });
+
+  it("ignores stale PATCH config snapshots older than the current streamed event sequence", () => {
+    const streamedWorking = makeDetail({
+      status: "working",
+      model: "gemini-4-neon",
+      events: [
+        { seq: 4, type: "config.updated", timestamp: "2027-01-01T10:01:00Z", data: {} },
+        {
+          seq: 5,
+          type: "session.status",
+          timestamp: "2027-01-01T10:01:05Z",
+          data: { status: "working" },
+        },
+      ],
+    });
+    const stalePatchResponse = makeDetail({
+      status: "idle",
+      model: "gemini-4-neon",
+      events: [{ seq: 4, type: "config.updated", timestamp: "2027-01-01T10:01:00Z", data: {} }],
+    });
+
+    const merged = mergeConfigUpdateSnapshot(streamedWorking, stalePatchResponse);
+    expect(merged.status).toBe("working");
+    expect(merged).toBe(streamedWorking);
   });
 });
 

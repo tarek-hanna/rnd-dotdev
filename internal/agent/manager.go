@@ -554,6 +554,11 @@ func (m *Manager) LaunchSession(ctx context.Context, workspace string, req Launc
 		return nil, err
 	}
 
+	if err := m.applyLaunchModelOnRuntime(ctx, rt, req.Model); err != nil {
+		m.stopRuntime(rt)
+		return nil, err
+	}
+
 	m.mu.Lock()
 	if m.closed {
 		m.releaseSpawnSlotLocked(workspace)
@@ -598,10 +603,6 @@ func (m *Manager) LaunchSession(ctx context.Context, workspace string, req Launc
 
 	m.broadcastFleet("session.created", &sumCopy)
 
-	if err := m.applyLaunchModel(ctx, workspace, id, req.Model); err != nil {
-		return nil, err
-	}
-
 	if strings.TrimSpace(req.Prompt) != "" {
 		if err := m.SendPrompt(ctx, workspace, id, PromptRequest{Prompt: req.Prompt}); err != nil {
 			return nil, err
@@ -609,6 +610,76 @@ func (m *Manager) LaunchSession(ctx context.Context, workspace string, req Launc
 	}
 
 	return m.GetSession(workspace, id, 0)
+}
+
+func (m *Manager) applyLaunchModelOnRuntime(ctx context.Context, rt *sessionRuntime, rawModel string) error {
+	model := strings.TrimSpace(rawModel)
+	if model == "" {
+		return nil
+	}
+	rt.mu.Lock()
+	client := rt.client
+	nativeID := rt.summary.NativeSessionID
+	modelConfigID := "model"
+	for _, opt := range rt.configOptions {
+		if strings.EqualFold(opt.Category, "model") && opt.ID != "" {
+			modelConfigID = opt.ID
+			break
+		}
+	}
+	rt.mu.Unlock()
+
+	if client == nil {
+		return fmt.Errorf("%w: session has no active transport", ErrConflict)
+	}
+
+	resRaw, err := client.Call(ctx, "session/set_config_option", map[string]any{
+		"sessionId": nativeID,
+		"configId":  modelConfigID,
+		"value":     model,
+	})
+	if err != nil && ctx.Err() == nil {
+		setCfgErr := err
+		var fallbackErr error
+		resRaw, fallbackErr = client.Call(ctx, "session/set_model", map[string]any{
+			"sessionId": nativeID,
+			"modelId":   model,
+		})
+		if fallbackErr != nil {
+			return fmt.Errorf("acp session/set_config_option failed (%w); fallback session/set_model failed: %v", setCfgErr, fallbackErr)
+		}
+		err = nil
+	}
+	if err != nil {
+		return fmt.Errorf("acp session/set_config_option failed: %w", err)
+	}
+
+	var resMap map[string]any
+	if len(resRaw) > 0 {
+		_ = json.Unmarshal(resRaw, &resMap)
+	}
+	opts, parsedModel, parsedMode := parseSessionConfig(resMap)
+	if parsedModel == "" {
+		parsedModel = model
+	}
+
+	rt.mu.Lock()
+	if len(opts) > 0 {
+		rt.configOptions = mergeConfigOptions(rt.configOptions, opts, parsedModel, parsedMode)
+	} else {
+		for i := range rt.configOptions {
+			if rt.configOptions[i].ID == modelConfigID || strings.EqualFold(rt.configOptions[i].Category, "model") {
+				rt.configOptions[i].Value = parsedModel
+				break
+			}
+		}
+	}
+	rt.summary.Model = parsedModel
+	if !rt.autoApprove && parsedMode != "" {
+		rt.summary.Mode = parsedMode
+	}
+	rt.mu.Unlock()
+	return nil
 }
 
 func (m *Manager) applyLaunchModel(ctx context.Context, workspace, sessionID, rawModel string) error {
@@ -761,17 +832,8 @@ func (m *Manager) attachProcess(ctx context.Context, rt *sessionRuntime, resumeN
 	if nativeID != "" {
 		rt.summary.NativeSessionID = nativeID
 	}
-	if len(cfgOpts) > 0 {
-		rt.configOptions = cfgOpts
-	} else if model != "" || mode != "" {
-		for i := range rt.configOptions {
-			if model != "" && (strings.EqualFold(rt.configOptions[i].Category, "model") || strings.EqualFold(rt.configOptions[i].ID, "model")) {
-				rt.configOptions[i].Value = model
-			}
-			if mode != "" && (strings.EqualFold(rt.configOptions[i].Category, "mode") || strings.EqualFold(rt.configOptions[i].ID, "mode")) {
-				rt.configOptions[i].Value = mode
-			}
-		}
+	if len(cfgOpts) > 0 || model != "" || mode != "" {
+		rt.configOptions = mergeConfigOptions(rt.configOptions, cfgOpts, model, mode)
 	}
 	if model != "" {
 		rt.summary.Model = model
@@ -1607,7 +1669,7 @@ func (m *Manager) SetConfigOption(ctx context.Context, workspace, id string, req
 
 	rt.mu.Lock()
 	if len(opts) > 0 {
-		rt.configOptions = opts
+		rt.configOptions = mergeConfigOptions(rt.configOptions, opts, model, mode)
 	} else {
 		updated := false
 		for i := range rt.configOptions {
@@ -1642,23 +1704,37 @@ func (m *Manager) SetConfigOption(ctx context.Context, workspace, id string, req
 	if mode != "" {
 		rt.summary.Mode = mode
 	}
+	clearedError := false
 	if rt.summary.Status == StatusFailed {
 		rt.summary.Status = StatusIdle
 		rt.summary.LastError = ""
 		rt.summary.NeedsLogin = false
 		rt.summary.LoginCommand = ""
+		clearedError = true
 		m.emitEventLocked(rt, EventSessionStatus, "", map[string]any{
-			"status": string(StatusIdle),
+			"status":       string(StatusIdle),
+			"lastError":    "",
+			"needsLogin":   false,
+			"loginCommand": "",
 		})
+	} else if isModel && isModelNotFoundError(rt.summary.LastError) {
+		rt.summary.LastError = ""
+		clearedError = true
 	}
 	rt.summary.UpdatedAt = time.Now().UTC()
 	rt.lastActivity = rt.summary.UpdatedAt
 	cfgCopy := cloneConfigOptions(rt.configOptions)
-	m.emitEventLocked(rt, EventConfigUpdated, "", map[string]any{
+	cfgEventData := map[string]any{
 		"model":   rt.summary.Model,
 		"mode":    rt.summary.Mode,
 		"options": withBypassPermissionsMode(cfgCopy, rt.autoApprove),
-	})
+	}
+	if clearedError {
+		cfgEventData["lastError"] = ""
+		cfgEventData["needsLogin"] = rt.summary.NeedsLogin
+		cfgEventData["loginCommand"] = rt.summary.LoginCommand
+	}
+	m.emitEventLocked(rt, EventConfigUpdated, "", cfgEventData)
 	if len(cfgCopy) > 0 {
 		_ = m.store.SaveConfigOptions(workspace, id, cfgCopy)
 	}
@@ -2285,7 +2361,6 @@ func (m *Manager) handleNotification(rt *sessionRuntime, method string, params j
 
 	case "current_mode_update":
 		if mode := firstString(update, "currentModeId", "modeId", "mode"); mode != "" {
-			rt.summary.Mode = mode
 			updatedCfg := false
 			for i := range rt.configOptions {
 				if strings.EqualFold(rt.configOptions[i].Category, "mode") || strings.EqualFold(rt.configOptions[i].ID, "mode") {
@@ -2294,12 +2369,20 @@ func (m *Manager) handleNotification(rt *sessionRuntime, method string, params j
 					break
 				}
 			}
+			if rt.autoApprove {
+				rt.summary.Mode = ModeBypassPermissions
+			} else {
+				rt.summary.Mode = mode
+			}
 			rt.summary.UpdatedAt = time.Now().UTC()
+			cfgCopy := cloneConfigOptions(rt.configOptions)
 			m.emitEventLocked(rt, EventConfigUpdated, turnID, map[string]any{
-				"mode": mode,
+				"model":   rt.summary.Model,
+				"mode":    rt.summary.Mode,
+				"options": withBypassPermissionsMode(cfgCopy, rt.autoApprove),
 			})
 			if updatedCfg {
-				_ = m.store.SaveConfigOptions(rt.summary.Workspace, rt.summary.ID, cloneConfigOptions(rt.configOptions))
+				_ = m.store.SaveConfigOptions(rt.summary.Workspace, rt.summary.ID, cfgCopy)
 			}
 			_ = m.store.UpsertSession(cloneSummary(rt.summary))
 			sumCopy := cloneSummary(rt.summary)
@@ -2308,8 +2391,8 @@ func (m *Manager) handleNotification(rt *sessionRuntime, method string, params j
 
 	case "config_option_update", "config_options_update":
 		opts, model, mode := parseSessionConfig(update)
-		if len(opts) > 0 {
-			rt.configOptions = opts
+		if len(opts) > 0 || model != "" || mode != "" {
+			rt.configOptions = mergeConfigOptions(rt.configOptions, opts, model, mode)
 		}
 		if model != "" {
 			rt.summary.Model = model
@@ -3341,6 +3424,97 @@ func cloneConfigOptions(opts []ConfigOption) []ConfigOption {
 		if len(o.Options) > 0 {
 			out[i].Options = make([]ConfigChoice, len(o.Options))
 			copy(out[i].Options, o.Options)
+		}
+	}
+	return out
+}
+
+func isModelNotFoundError(msg string) bool {
+	lower := strings.ToLower(strings.TrimSpace(msg))
+	if lower == "" {
+		return false
+	}
+	return strings.Contains(lower, "unknown model") || strings.Contains(lower, "model not found")
+}
+
+func isSameConfigOption(a, b ConfigOption) bool {
+	if a.ID != "" && b.ID != "" && a.ID == b.ID {
+		return true
+	}
+	aIsModel := strings.EqualFold(a.Category, "model") || strings.EqualFold(a.ID, "model")
+	bIsModel := strings.EqualFold(b.Category, "model") || strings.EqualFold(b.ID, "model")
+	if aIsModel && bIsModel {
+		return true
+	}
+	aIsMode := strings.EqualFold(a.Category, "mode") || strings.EqualFold(a.ID, "mode")
+	bIsMode := strings.EqualFold(b.Category, "mode") || strings.EqualFold(b.ID, "mode")
+	return aIsMode && bIsMode
+}
+
+// mergeConfigOptions merges incoming ACP config options into cached options,
+// preserving cached choice lists for categories omitted or returned without choices.
+func mergeConfigOptions(existing, incoming []ConfigOption, model, mode string) []ConfigOption {
+	out := cloneConfigOptions(existing)
+	matchedModel := false
+	matchedMode := false
+
+	for _, inc := range incoming {
+		idx := -1
+		for i := range out {
+			if isSameConfigOption(out[i], inc) {
+				idx = i
+				break
+			}
+		}
+		if idx >= 0 {
+			if inc.ID != "" {
+				out[idx].ID = inc.ID
+			}
+			if inc.Name != "" {
+				out[idx].Name = inc.Name
+			}
+			if inc.Category != "" {
+				out[idx].Category = inc.Category
+			}
+			if inc.Value != "" {
+				out[idx].Value = inc.Value
+			}
+			if len(inc.Options) > 0 {
+				choices := make([]ConfigChoice, len(inc.Options))
+				copy(choices, inc.Options)
+				out[idx].Options = choices
+			}
+		} else {
+			cloned := inc
+			if len(inc.Options) > 0 {
+				cloned.Options = make([]ConfigChoice, len(inc.Options))
+				copy(cloned.Options, inc.Options)
+			}
+			out = append(out, cloned)
+			idx = len(out) - 1
+		}
+		if strings.EqualFold(out[idx].Category, "model") || strings.EqualFold(out[idx].ID, "model") {
+			matchedModel = true
+		}
+		if strings.EqualFold(out[idx].Category, "mode") || strings.EqualFold(out[idx].ID, "mode") {
+			matchedMode = true
+		}
+	}
+
+	if model != "" && !matchedModel {
+		for i := range out {
+			if strings.EqualFold(out[i].Category, "model") || strings.EqualFold(out[i].ID, "model") {
+				out[i].Value = model
+				break
+			}
+		}
+	}
+	if mode != "" && !matchedMode {
+		for i := range out {
+			if strings.EqualFold(out[i].Category, "mode") || strings.EqualFold(out[i].ID, "mode") {
+				out[i].Value = mode
+				break
+			}
 		}
 	}
 	return out

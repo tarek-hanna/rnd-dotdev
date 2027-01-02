@@ -60,6 +60,7 @@ type fakeServerOpts struct {
 	replayNoTurnID        bool
 	replayHistoryOnLoad   bool
 	rejectSetConfigOption bool
+	rejectSetModel        bool
 	sessionNewResult      map[string]any
 	sessionLoadResult     map[string]any
 	initGate              <-chan struct{}
@@ -355,6 +356,17 @@ func (p *fakeACPProcess) serve() {
 			p.calledMethods = append(p.calledMethods, method)
 			p.setModelCalls = append(p.setModelCalls, modelID)
 			p.mu.Unlock()
+			if p.opts.rejectSetModel {
+				p.send(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      msg["id"],
+					"error": map[string]any{
+						"code":    -32602,
+						"message": "unknown model",
+					},
+				})
+				continue
+			}
 			p.send(map[string]any{
 				"jsonrpc": "2.0",
 				"id":      msg["id"],
@@ -2724,5 +2736,237 @@ func TestManagerBypassPermissionsModeToggleAndPersistence(t *testing.T) {
 		if arg == "--dangerously-skip-permissions" {
 			t.Fatalf("expected agy spawn without --dangerously-skip-permissions after disabling bypass, got %v", spawnArgs[0])
 		}
+	}
+}
+
+func TestManagerLaunchSessionCleansUpOnModelRejection(t *testing.T) {
+	baseDir := t.TempDir()
+	spawner := &fakeSpawner{
+		factory: func(workspace, workdir string, argv []string) *fakeACPProcess {
+			return newFakeACPProcess(fakeServerOpts{
+				nativeID:              "nat-reject-model",
+				rejectSetConfigOption: true,
+				rejectSetModel:        true,
+			})
+		},
+	}
+
+	mgr, err := NewManager(ManagerOptions{
+		BaseDir:         baseDir,
+		Spawner:         spawner,
+		MaxPerWorkspace: 1,
+		MaxGlobal:       1,
+		IdleTimeout:     -1,
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer mgr.CloseAll()
+
+	_, err = mgr.LaunchSession(context.Background(), "demo", LaunchRequest{
+		Agent: "opencode",
+		Model: "bad-model-id",
+	})
+	if err == nil {
+		t.Fatalf("expected LaunchSession to fail when model is rejected")
+	}
+
+	// Verify no leaked session in memory or on disk, and spawn slot was released.
+	sessions, _, err := mgr.ListSessions(ListSessionsFilter{Workspace: "demo", IncludeArchived: true})
+	if err != nil {
+		t.Fatalf("ListSessions: %v", err)
+	}
+	if len(sessions) != 0 {
+		t.Fatalf("expected 0 registered sessions after rejected launch model, got %d", len(sessions))
+	}
+	persisted, err := mgr.store.ListAllSessions()
+	if err != nil {
+		t.Fatalf("store.ListAllSessions: %v", err)
+	}
+	if len(persisted) != 0 {
+		t.Fatalf("expected 0 persisted sessions after rejected launch model, got %d", len(persisted))
+	}
+	spawner.mu.Lock()
+	proc := spawner.spawned[0]
+	spawner.mu.Unlock()
+	select {
+	case <-proc.done:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("expected spawned child process to be stopped on launch model failure")
+	}
+
+	// Subsequent launch without bad model must succeed (proving capacity slot was freed).
+	okSpawner := &fakeSpawner{
+		factory: func(workspace, workdir string, argv []string) *fakeACPProcess {
+			return newFakeACPProcess(fakeServerOpts{nativeID: "nat-ok"})
+		},
+	}
+	mgr.spawner = okSpawner
+	if _, err := mgr.LaunchSession(context.Background(), "demo", LaunchRequest{Agent: "opencode"}); err != nil {
+		t.Fatalf("expected retry LaunchSession to succeed after cleanup, got %v", err)
+	}
+}
+
+func TestManagerPartialReattachPreservesCachedModelChoicesAndClearsIdleModelError(t *testing.T) {
+	baseDir := t.TempDir()
+	spawner1 := &fakeSpawner{
+		factory: func(workspace, workdir string, argv []string) *fakeACPProcess {
+			return newFakeACPProcess(fakeServerOpts{
+				nativeID: "nat-partial-reattach",
+				sessionNewResult: map[string]any{
+					"sessionId": "nat-partial-reattach",
+					"models": map[string]any{
+						"currentModelId": "MODEL_PLACEHOLDER_M532",
+						"availableModels": []map[string]any{
+							{"modelId": "gemini-4-neon", "name": "Gemini Neon"},
+							{"modelId": "gemini-4-carbon", "name": "Gemini Carbon"},
+						},
+					},
+					"modes": map[string]any{
+						"currentModeId": "default",
+						"availableModes": []map[string]any{
+							{"id": "default", "name": "Default"},
+							{"id": "plan", "name": "Plan"},
+						},
+					},
+				},
+			})
+		},
+	}
+
+	mgr1, err := NewManager(ManagerOptions{BaseDir: baseDir, Spawner: spawner1, IdleTimeout: -1})
+	if err != nil {
+		t.Fatalf("NewManager 1: %v", err)
+	}
+
+	ctx := context.Background()
+	sess, err := mgr1.LaunchSession(ctx, "demo", LaunchRequest{Agent: "agy"})
+	if err != nil {
+		t.Fatalf("LaunchSession: %v", err)
+	}
+
+	// Simulate an idle session carrying an unknown-model prompt error + reload into mgr2
+	// whose session/load only returns modes.availableModes + models.currentModelId (no availableModels).
+	rt, err := mgr1.lookupSession("demo", sess.ID)
+	if err != nil {
+		t.Fatalf("lookupSession: %v", err)
+	}
+	rt.mu.Lock()
+	rt.summary.Status = StatusIdle
+	rt.summary.LastError = "failed to construct executor: unknown model key MODEL_PLACEHOLDER_M532: model not found"
+	_ = mgr1.store.UpsertSession(cloneSummary(rt.summary))
+	rt.mu.Unlock()
+	mgr1.CloseAll()
+
+	spawner2 := &fakeSpawner{
+		factory: func(workspace, workdir string, argv []string) *fakeACPProcess {
+			return newFakeACPProcess(fakeServerOpts{
+				nativeID: "nat-partial-reattach",
+				sessionLoadResult: map[string]any{
+					"sessionId": "nat-partial-reattach",
+					"models": map[string]any{
+						"currentModelId": "MODEL_PLACEHOLDER_M532",
+					},
+					"modes": map[string]any{
+						"currentModeId": "default",
+						"availableModes": []map[string]any{
+							{"id": "default", "name": "Default"},
+							{"id": "plan", "name": "Plan"},
+						},
+					},
+				},
+			})
+		},
+	}
+
+	mgr2, err := NewManager(ManagerOptions{BaseDir: baseDir, Spawner: spawner2, IdleTimeout: -1})
+	if err != nil {
+		t.Fatalf("NewManager 2: %v", err)
+	}
+	defer mgr2.CloseAll()
+
+	evCh, unsub, err := mgr2.SubscribeSession("demo", sess.ID, 0)
+	if err != nil {
+		t.Fatalf("SubscribeSession: %v", err)
+	}
+	defer unsub()
+
+	updated, err := mgr2.SetConfigOption(ctx, "demo", sess.ID, ConfigUpdateRequest{
+		ConfigID: "model",
+		Value:    "gemini-4-neon",
+	})
+	if err != nil {
+		t.Fatalf("SetConfigOption: %v", err)
+	}
+
+	// Cached model choices must survive the mode-only session/load reattach.
+	var modelOpt *ConfigOption
+	for i := range updated.ConfigOptions {
+		if updated.ConfigOptions[i].ID == "model" {
+			modelOpt = &updated.ConfigOptions[i]
+			break
+		}
+	}
+	if modelOpt == nil || len(modelOpt.Options) != 2 {
+		t.Fatalf("expected cached model choices to survive partial reattach, got %+v", updated.ConfigOptions)
+	}
+	// Unknown-model LastError on idle session must be cleared AND emitted in config.updated for paired clients.
+	if updated.LastError != "" {
+		t.Fatalf("expected unknown-model LastError to be cleared on idle session, got %q", updated.LastError)
+	}
+	sawClearEvent := false
+	drainDeadline := time.After(500 * time.Millisecond)
+drainLoop:
+	for {
+		select {
+		case ev := <-evCh:
+			if ev.Type == EventConfigUpdated {
+				if val, exists := ev.Data["lastError"]; exists && val == "" {
+					sawClearEvent = true
+					break drainLoop
+				}
+			}
+		case <-drainDeadline:
+			break drainLoop
+		}
+	}
+	if !sawClearEvent {
+		t.Fatalf("expected config.updated SSE event to include explicit lastError reset for paired clients")
+	}
+
+	// Emit current_mode_update and verify config.updated includes updated options for live selector sync.
+	spawner2.mu.Lock()
+	proc2 := spawner2.spawned[0]
+	spawner2.mu.Unlock()
+	proc2.send(map[string]any{
+		"jsonrpc": "2.0",
+		"method":  "session/update",
+		"params": map[string]any{
+			"sessionId": "nat-partial-reattach",
+			"update": map[string]any{
+				"sessionUpdate": "current_mode_update",
+				"currentModeId": "plan",
+			},
+		},
+	})
+
+	sawModeOptions := false
+	modeDeadline := time.After(2 * time.Second)
+modeLoop:
+	for {
+		select {
+		case ev := <-evCh:
+			if ev.Type == EventConfigUpdated && ev.Data["mode"] == "plan" {
+				if optsRaw, ok := ev.Data["options"]; ok && optsRaw != nil {
+					sawModeOptions = true
+					break modeLoop
+				}
+			}
+		case <-modeDeadline:
+			break modeLoop
+		}
+	}
+	if !sawModeOptions {
+		t.Fatalf("expected current_mode_update config.updated event to include options slice")
 	}
 }
