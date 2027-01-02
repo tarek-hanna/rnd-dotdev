@@ -438,6 +438,38 @@ export function recomputeMetricsFromTurnEvents(
   };
 }
 
+function maxEventSeq(events: NormalizedAgentEvent[]): number {
+  let maxSeq = 0;
+  for (const evt of events) {
+    if (evt.seq > maxSeq) {
+      maxSeq = evt.seq;
+    }
+  }
+  return maxSeq;
+}
+
+export function mergeConfigUpdateSnapshot(
+  current: AgentSessionDetail | null,
+  updated: AgentSessionDetail,
+): AgentSessionDetail {
+  if (!current) {
+    return updated;
+  }
+  if (maxEventSeq(updated.events) < maxEventSeq(current.events)) {
+    return current;
+  }
+  return {
+    ...current,
+    status: updated.status,
+    lastError: updated.lastError,
+    needsLogin: updated.needsLogin,
+    loginCommand: updated.loginCommand,
+    model: updated.model,
+    mode: updated.mode,
+    configOptions: updated.configOptions,
+  };
+}
+
 export function applyStreamEvent(
   current: AgentSessionDetail,
   evt: NormalizedAgentEvent,
@@ -463,6 +495,15 @@ export function applyStreamEvent(
     const reason = asString(data.reason);
     if (status === "failed" && reason) {
       next.lastError = reason;
+    }
+    if ("lastError" in data) {
+      next.lastError = asString(data.lastError);
+    }
+    if (typeof data.needsLogin === "boolean") {
+      next.needsLogin = data.needsLogin;
+    }
+    if ("loginCommand" in data) {
+      next.loginCommand = asString(data.loginCommand);
     }
   } else if (evt.type === "permission.request") {
     const reqId = asString(data.requestId);
@@ -528,6 +569,15 @@ export function applyStreamEvent(
     }
     if (Array.isArray(data.options)) {
       next.configOptions = data.options as ConfigOption[];
+    }
+    if ("lastError" in data) {
+      next.lastError = asString(data.lastError);
+    }
+    if (typeof data.needsLogin === "boolean") {
+      next.needsLogin = data.needsLogin;
+    }
+    if ("loginCommand" in data) {
+      next.loginCommand = asString(data.loginCommand);
     }
   } else if (evt.type === "error") {
     const msg = asString(data.message);
@@ -1286,20 +1336,7 @@ export function AgentSessionPage({ workspaceName, sessionId }: AgentSessionPageP
         configId,
         value,
       });
-      setDetail((current) =>
-        current
-          ? {
-              ...current,
-              status: updated.status,
-              lastError: updated.lastError,
-              needsLogin: updated.needsLogin,
-              loginCommand: updated.loginCommand,
-              model: updated.model,
-              mode: updated.mode,
-              configOptions: updated.configOptions,
-            }
-          : updated,
-      );
+      setDetail((current) => mergeConfigUpdateSnapshot(current, updated));
       pushToast("Updated session configuration", "success");
     } catch (err) {
       pushToast(err instanceof Error ? err.message : "Failed to update config", "error");
