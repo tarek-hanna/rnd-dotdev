@@ -318,6 +318,7 @@ type LaunchRequest struct {
 	Agent          string `json:"agent"`
 	Title          string `json:"title,omitempty"`
 	Workdir        string `json:"workdir,omitempty"`
+	Model          string `json:"model,omitempty"`
 	Prompt         string `json:"prompt,omitempty"`
 	ResumeNativeID string `json:"resumeNativeId,omitempty"`
 	AutoApprove    bool   `json:"autoApprove,omitempty"`

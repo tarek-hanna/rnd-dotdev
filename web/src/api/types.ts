@@ -388,6 +388,7 @@ export interface CreateAgentSessionRequest {
   title?: string;
   workdir?: string;
   prompt?: string;
+  model?: string;
   autoApprove?: boolean;
   resumeNativeId?: string;
 }

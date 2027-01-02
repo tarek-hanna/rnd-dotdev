@@ -39,32 +39,39 @@ type fakeACPProcess struct {
 	mu             sync.Mutex
 	promptCount    int
 	steeredTexts   []string
+	calledMethods  []string
+	setModelCalls  []string
+	setModeCalls   []string
+	setConfigCalls []map[string]any
 	cancelReceived chan struct{}
 	permReplyCh    chan map[string]any
 	elicitReplyCh  chan map[string]any
 }
 
 type fakeServerOpts struct {
-	nativeID            string
-	supportsSteering    bool
-	requirePerm         bool
-	requireElicit       bool
-	useDeltaUsage       bool
-	blockUntilCancel    bool
-	failAuthOnPrompt    bool
-	replayOnLoad        bool
-	replayNoTurnID      bool
-	replayHistoryOnLoad bool
-	initGate            <-chan struct{}
-	onInitArrived       func()
-	loadGate            <-chan struct{}
-	onLoadArrived       func()
-	cumInputOffset      int64
-	cumOutputOffset     int64
-	cumCostOffset       float64
-	cumInputSeq         []int64
-	cumOutputSeq        []int64
-	cumCostSeq          []float64
+	nativeID              string
+	supportsSteering      bool
+	requirePerm           bool
+	requireElicit         bool
+	useDeltaUsage         bool
+	blockUntilCancel      bool
+	failAuthOnPrompt      bool
+	replayOnLoad          bool
+	replayNoTurnID        bool
+	replayHistoryOnLoad   bool
+	rejectSetConfigOption bool
+	sessionNewResult      map[string]any
+	sessionLoadResult     map[string]any
+	initGate              <-chan struct{}
+	onInitArrived         func()
+	loadGate              <-chan struct{}
+	onLoadArrived         func()
+	cumInputOffset        int64
+	cumOutputOffset       int64
+	cumCostOffset         float64
+	cumInputSeq           []int64
+	cumOutputSeq          []int64
+	cumCostSeq            []float64
 }
 
 func newFakeACPProcess(opts fakeServerOpts) *fakeACPProcess {
@@ -171,10 +178,9 @@ func (p *fakeACPProcess) serve() {
 			})
 
 		case "session/new":
-			p.send(map[string]any{
-				"jsonrpc": "2.0",
-				"id":      msg["id"],
-				"result": map[string]any{
+			res := p.opts.sessionNewResult
+			if res == nil {
+				res = map[string]any{
 					"sessionId": p.opts.nativeID,
 					"configOptions": []map[string]any{
 						{
@@ -188,7 +194,12 @@ func (p *fakeACPProcess) serve() {
 							},
 						},
 					},
-				},
+				}
+			}
+			p.send(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      msg["id"],
+				"result":  res,
 			})
 
 		case "session/load":
@@ -287,17 +298,40 @@ func (p *fakeACPProcess) serve() {
 					},
 				})
 			}
+			loadRes := p.opts.sessionLoadResult
+			if loadRes == nil {
+				loadRes = map[string]any{
+					"sessionId": p.opts.nativeID,
+					"models":    map[string]any{"currentModelId": "gpt-5"},
+				}
+			}
 			p.send(map[string]any{
 				"jsonrpc": "2.0",
 				"id":      msg["id"],
-				"result": map[string]any{
-					"sessionId": p.opts.nativeID,
-					"models":    map[string]any{"currentModelId": "gpt-5"},
-				},
+				"result":  loadRes,
 			})
 
 		case "session/set_config_option":
 			params := asMap(msg["params"])
+			p.mu.Lock()
+			p.calledMethods = append(p.calledMethods, method)
+			p.setConfigCalls = append(p.setConfigCalls, params)
+			p.mu.Unlock()
+			if p.opts.rejectSetConfigOption {
+				p.send(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      msg["id"],
+					"error": map[string]any{
+						"code":    -32601,
+						"message": "method not found",
+					},
+				})
+				continue
+			}
+			cfgID := firstString(params, "configId")
+			if cfgID == "" {
+				cfgID = "model"
+			}
 			val := firstString(params, "value")
 			p.send(map[string]any{
 				"jsonrpc": "2.0",
@@ -305,13 +339,39 @@ func (p *fakeACPProcess) serve() {
 				"result": map[string]any{
 					"configOptions": []map[string]any{
 						{
-							"id":           "model",
+							"id":           cfgID,
 							"name":         "Model",
 							"category":     "model",
 							"currentValue": val,
 						},
 					},
 				},
+			})
+
+		case "session/set_model":
+			params := asMap(msg["params"])
+			modelID := firstString(params, "modelId")
+			p.mu.Lock()
+			p.calledMethods = append(p.calledMethods, method)
+			p.setModelCalls = append(p.setModelCalls, modelID)
+			p.mu.Unlock()
+			p.send(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      msg["id"],
+				"result":  map[string]any{},
+			})
+
+		case "session/set_mode":
+			params := asMap(msg["params"])
+			modeID := firstString(params, "modeId")
+			p.mu.Lock()
+			p.calledMethods = append(p.calledMethods, method)
+			p.setModeCalls = append(p.setModeCalls, modeID)
+			p.mu.Unlock()
+			p.send(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      msg["id"],
+				"result":  map[string]any{},
 			})
 
 		case "_session/steering":
@@ -336,6 +396,9 @@ func (p *fakeACPProcess) serve() {
 			}
 
 		case "session/prompt":
+			p.mu.Lock()
+			p.calledMethods = append(p.calledMethods, method)
+			p.mu.Unlock()
 			reqID := msg["id"]
 			wg.Add(1)
 			go func() {
@@ -2121,5 +2184,388 @@ func TestManagerEmitEventJournalPersistenceFailure(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("timed out waiting for subscriber channel close on journal failure")
+	}
+}
+
+func TestParseSessionConfigSynthesizesModelsAndModes(t *testing.T) {
+	t.Run("SynthesizeFromModelsAndModesWhenConfigOptionsOmitted", func(t *testing.T) {
+		res := map[string]any{
+			"models": map[string]any{
+				"currentModelId": "openrouter/claude-3.7",
+				"availableModels": []any{
+					map[string]any{
+						"modelId":     "openrouter/claude-3.7",
+						"name":        "Claude 3.7 Sonnet",
+						"description": "Fast reasoning model",
+					},
+					map[string]any{
+						"id": "openrouter/gpt-5",
+					},
+				},
+			},
+			"modes": map[string]any{
+				"currentModeId": "code",
+				"availableModes": []any{
+					map[string]any{
+						"id":          "code",
+						"name":        "Code",
+						"description": "Edit files and run commands",
+					},
+					map[string]any{
+						"id":   "plan",
+						"name": "Plan",
+					},
+				},
+			},
+		}
+
+		opts, model, mode := parseSessionConfig(res)
+		if model != "openrouter/claude-3.7" || mode != "code" {
+			t.Fatalf("got model=%q mode=%q, want openrouter/claude-3.7 / code", model, mode)
+		}
+		if len(opts) != 2 {
+			t.Fatalf("expected 2 synthesized options, got %+v", opts)
+		}
+
+		modelOpt := opts[0]
+		if modelOpt.ID != "model" || modelOpt.Name != "Model" || modelOpt.Category != "model" || modelOpt.Value != "openrouter/claude-3.7" {
+			t.Fatalf("unexpected model option: %+v", modelOpt)
+		}
+		if len(modelOpt.Options) != 2 ||
+			modelOpt.Options[0].Value != "openrouter/claude-3.7" ||
+			modelOpt.Options[0].Label != "Claude 3.7 Sonnet" ||
+			modelOpt.Options[0].Description != "Fast reasoning model" ||
+			modelOpt.Options[1].Value != "openrouter/gpt-5" ||
+			modelOpt.Options[1].Label != "openrouter/gpt-5" {
+			t.Fatalf("unexpected synthesized model choices: %+v", modelOpt.Options)
+		}
+
+		modeOpt := opts[1]
+		if modeOpt.ID != "mode" || modeOpt.Name != "Mode" || modeOpt.Category != "mode" || modeOpt.Value != "code" {
+			t.Fatalf("unexpected mode option: %+v", modeOpt)
+		}
+		if len(modeOpt.Options) != 2 || modeOpt.Options[0].Value != "code" || modeOpt.Options[1].Value != "plan" {
+			t.Fatalf("unexpected synthesized mode choices: %+v", modeOpt.Options)
+		}
+	})
+
+	t.Run("PreserveExistingConfigOptionsWithoutDuplicatingModel", func(t *testing.T) {
+		res := map[string]any{
+			"configOptions": []any{
+				map[string]any{
+					"id":           "model",
+					"name":         "Model",
+					"category":     "model",
+					"currentValue": "gemini-4-neon",
+					"options": []any{
+						map[string]any{"value": "gemini-4-neon", "name": "Gemini 4 Neon"},
+						map[string]any{"value": "gemini-4-carbon", "name": "Gemini 4 Carbon"},
+					},
+				},
+			},
+			"models": map[string]any{
+				"currentModelId": "gemini-4-neon-high",
+				"availableModels": []any{
+					map[string]any{"modelId": "gemini-4-neon-high", "name": "Gemini 4 Neon High"},
+				},
+			},
+			"modes": map[string]any{
+				"currentModeId": "auto",
+				"availableModes": []any{
+					map[string]any{"id": "auto", "name": "Auto"},
+					map[string]any{"id": "plan", "name": "Plan"},
+				},
+			},
+		}
+
+		opts, model, mode := parseSessionConfig(res)
+		if model != "gemini-4-neon" || mode != "auto" {
+			t.Fatalf("got model=%q mode=%q, want gemini-4-neon / auto", model, mode)
+		}
+		if len(opts) != 2 {
+			t.Fatalf("expected 2 options (existing model + synthesized mode), got %+v", opts)
+		}
+		if opts[0].ID != "model" || opts[0].Value != "gemini-4-neon" || len(opts[0].Options) != 2 {
+			t.Fatalf("existing model configOption was not preserved: %+v", opts[0])
+		}
+		if opts[1].ID != "mode" || opts[1].Value != "auto" || len(opts[1].Options) != 2 {
+			t.Fatalf("expected synthesized mode option, got %+v", opts[1])
+		}
+	})
+}
+
+func TestManagerConfigOptionsPersistenceReattachAndPurge(t *testing.T) {
+	baseDir := t.TempDir()
+	newResult := map[string]any{
+		"sessionId": "nat-cfg-persist",
+		"models": map[string]any{
+			"currentModelId": "gpt-5",
+			"availableModels": []any{
+				map[string]any{"modelId": "gpt-5", "name": "GPT-5"},
+				map[string]any{"modelId": "claude-sonnet", "name": "Claude Sonnet"},
+			},
+		},
+	}
+
+	spawner1 := &fakeSpawner{
+		factory: func(workspace, workdir string, argv []string) *fakeACPProcess {
+			return newFakeACPProcess(fakeServerOpts{
+				nativeID:         "nat-cfg-persist",
+				sessionNewResult: newResult,
+			})
+		},
+	}
+
+	mgr1, err := NewManager(ManagerOptions{BaseDir: baseDir, Spawner: spawner1, IdleTimeout: -1})
+	if err != nil {
+		t.Fatalf("NewManager 1: %v", err)
+	}
+
+	ctx := context.Background()
+	sess, err := mgr1.LaunchSession(ctx, "demo", LaunchRequest{Agent: "opencode"})
+	if err != nil {
+		t.Fatalf("LaunchSession: %v", err)
+	}
+	if len(sess.ConfigOptions) != 1 || len(sess.ConfigOptions[0].Options) != 2 {
+		t.Fatalf("expected synthesized model options on launch, got %+v", sess.ConfigOptions)
+	}
+
+	cfgPath, err := mgr1.store.configOptionsPath("demo", sess.ID)
+	if err != nil {
+		t.Fatalf("configOptionsPath: %v", err)
+	}
+	fi, err := os.Stat(cfgPath)
+	if err != nil {
+		t.Fatalf("expected config options file %s to exist: %v", cfgPath, err)
+	}
+	if fi.Mode().Perm() != 0o600 {
+		t.Fatalf("config options file perm = %v, want 0600", fi.Mode().Perm())
+	}
+
+	// Shut down mgr1 and reload into mgr2 (simulating web server restart / idle reap).
+	mgr1.CloseAll()
+
+	spawner2 := &fakeSpawner{
+		factory: func(workspace, workdir string, argv []string) *fakeACPProcess {
+			return newFakeACPProcess(fakeServerOpts{
+				nativeID: "nat-cfg-persist",
+				sessionLoadResult: map[string]any{
+					"sessionId": "nat-cfg-persist",
+					"models":    map[string]any{"currentModelId": "gpt-5"},
+				},
+			})
+		},
+	}
+	mgr2, err := NewManager(ManagerOptions{BaseDir: baseDir, Spawner: spawner2, IdleTimeout: -1})
+	if err != nil {
+		t.Fatalf("NewManager 2: %v", err)
+	}
+
+	reloaded, err := mgr2.GetSession("demo", sess.ID, 0)
+	if err != nil {
+		t.Fatalf("GetSession after reload: %v", err)
+	}
+	if len(reloaded.ConfigOptions) != 1 || len(reloaded.ConfigOptions[0].Options) != 2 || reloaded.ConfigOptions[0].Value != "gpt-5" {
+		t.Fatalf("expected persisted ConfigOptions immediately after reload, got %+v", reloaded.ConfigOptions)
+	}
+	spawner2.mu.Lock()
+	spawnCountBefore := len(spawner2.spawned)
+	spawner2.mu.Unlock()
+	if spawnCountBefore != 0 {
+		t.Fatalf("expected 0 spawns on GetSession after reload, got %d", spawnCountBefore)
+	}
+
+	// SetConfigOption on detached/reloaded session must auto-reattach and switch model.
+	updated, err := mgr2.SetConfigOption(ctx, "demo", sess.ID, ConfigUpdateRequest{
+		ConfigID: "model",
+		Value:    "claude-sonnet",
+	})
+	if err != nil {
+		t.Fatalf("SetConfigOption on reloaded session: %v", err)
+	}
+	if updated.Model != "claude-sonnet" {
+		t.Fatalf("expected updated model claude-sonnet, got %q", updated.Model)
+	}
+	spawner2.mu.Lock()
+	spawnCountAfter := len(spawner2.spawned)
+	spawner2.mu.Unlock()
+	if spawnCountAfter != 1 {
+		t.Fatalf("expected SetConfigOption to auto-reattach once, got %d spawns", spawnCountAfter)
+	}
+
+	// Reload a third time to verify updated configOptions were persisted.
+	mgr2.CloseAll()
+
+	mgr3, err := NewManager(ManagerOptions{BaseDir: baseDir, Spawner: spawner2, IdleTimeout: -1})
+	if err != nil {
+		t.Fatalf("NewManager 3: %v", err)
+	}
+	defer mgr3.CloseAll()
+
+	reloaded2, err := mgr3.GetSession("demo", sess.ID, 0)
+	if err != nil {
+		t.Fatalf("GetSession 3: %v", err)
+	}
+	if reloaded2.Model != "claude-sonnet" || len(reloaded2.ConfigOptions) != 1 || reloaded2.ConfigOptions[0].Value != "claude-sonnet" {
+		t.Fatalf("expected persisted updated model claude-sonnet, got model=%q opts=%+v", reloaded2.Model, reloaded2.ConfigOptions)
+	}
+
+	// Purging the session must delete the .config.json file as well.
+	if err := mgr3.ArchiveSession(ctx, "demo", sess.ID, true); err != nil {
+		t.Fatalf("ArchiveSession purge: %v", err)
+	}
+	if _, err := os.Stat(cfgPath); !os.IsNotExist(err) {
+		t.Fatalf("expected config options file %s to be deleted on purge, stat err=%v", cfgPath, err)
+	}
+}
+
+func TestManagerSetConfigOptionFallbackToSetModelAndSetMode(t *testing.T) {
+	spawner := &fakeSpawner{
+		factory: func(workspace, workdir string, argv []string) *fakeACPProcess {
+			return newFakeACPProcess(fakeServerOpts{
+				nativeID:              "nat-fallback-cfg",
+				rejectSetConfigOption: true,
+				sessionNewResult: map[string]any{
+					"sessionId": "nat-fallback-cfg",
+					"models": map[string]any{
+						"currentModelId": "openrouter/gpt-5",
+						"availableModels": []any{
+							map[string]any{"modelId": "openrouter/gpt-5", "name": "GPT-5"},
+							map[string]any{"modelId": "openrouter/claude-3.7", "name": "Claude 3.7"},
+						},
+					},
+					"modes": map[string]any{
+						"currentModeId": "code",
+						"availableModes": []any{
+							map[string]any{"id": "code", "name": "Code"},
+							map[string]any{"id": "plan", "name": "Plan"},
+						},
+					},
+				},
+			})
+		},
+	}
+
+	mgr, err := NewManager(ManagerOptions{BaseDir: t.TempDir(), Spawner: spawner, IdleTimeout: -1})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer mgr.CloseAll()
+
+	ctx := context.Background()
+	sess, err := mgr.LaunchSession(ctx, "demo", LaunchRequest{Agent: "opencode"})
+	if err != nil {
+		t.Fatalf("LaunchSession: %v", err)
+	}
+
+	updatedModel, err := mgr.SetConfigOption(ctx, "demo", sess.ID, ConfigUpdateRequest{
+		ConfigID: "model",
+		Value:    "openrouter/claude-3.7",
+	})
+	if err != nil {
+		t.Fatalf("SetConfigOption model fallback: %v", err)
+	}
+	if updatedModel.Model != "openrouter/claude-3.7" {
+		t.Fatalf("expected model openrouter/claude-3.7, got %q", updatedModel.Model)
+	}
+	if len(updatedModel.ConfigOptions) != 2 || updatedModel.ConfigOptions[0].Value != "openrouter/claude-3.7" || len(updatedModel.ConfigOptions[0].Options) != 2 {
+		t.Fatalf("expected in-place model ConfigOption update preserving choices, got %+v", updatedModel.ConfigOptions)
+	}
+
+	updatedMode, err := mgr.SetConfigOption(ctx, "demo", sess.ID, ConfigUpdateRequest{
+		ConfigID: "mode",
+		Value:    "plan",
+	})
+	if err != nil {
+		t.Fatalf("SetConfigOption mode fallback: %v", err)
+	}
+	if updatedMode.Mode != "plan" {
+		t.Fatalf("expected mode plan, got %q", updatedMode.Mode)
+	}
+	if len(updatedMode.ConfigOptions) != 2 || updatedMode.ConfigOptions[1].Value != "plan" || len(updatedMode.ConfigOptions[1].Options) != 2 {
+		t.Fatalf("expected in-place mode ConfigOption update preserving choices, got %+v", updatedMode.ConfigOptions)
+	}
+
+	spawner.mu.Lock()
+	proc := spawner.spawned[0]
+	spawner.mu.Unlock()
+
+	proc.mu.Lock()
+	defer proc.mu.Unlock()
+	if len(proc.setModelCalls) != 1 || proc.setModelCalls[0] != "openrouter/claude-3.7" {
+		t.Fatalf("expected session/set_model fallback call, got %+v", proc.setModelCalls)
+	}
+	if len(proc.setModeCalls) != 1 || proc.setModeCalls[0] != "plan" {
+		t.Fatalf("expected session/set_mode fallback call, got %+v", proc.setModeCalls)
+	}
+}
+
+func TestManagerLaunchSessionAppliesModelBeforePrompt(t *testing.T) {
+	spawner := &fakeSpawner{
+		factory: func(workspace, workdir string, argv []string) *fakeACPProcess {
+			return newFakeACPProcess(fakeServerOpts{
+				nativeID: "nat-launch-model",
+				sessionNewResult: map[string]any{
+					"sessionId": "nat-launch-model",
+					"configOptions": []map[string]any{
+						{
+							"id":           "llm_model",
+							"name":         "Model",
+							"category":     "model",
+							"currentValue": "gpt-5",
+							"options": []map[string]any{
+								{"value": "gpt-5", "name": "GPT-5"},
+								{"value": "claude-sonnet", "name": "Claude Sonnet"},
+							},
+						},
+					},
+				},
+			})
+		},
+	}
+
+	mgr, err := NewManager(ManagerOptions{BaseDir: t.TempDir(), Spawner: spawner, IdleTimeout: -1})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer mgr.CloseAll()
+
+	ctx := context.Background()
+	sess, err := mgr.LaunchSession(ctx, "demo", LaunchRequest{
+		Agent:  "opencode",
+		Model:  "claude-sonnet",
+		Prompt: "Explain main.go",
+	})
+	if err != nil {
+		t.Fatalf("LaunchSession with Model+Prompt: %v", err)
+	}
+	if sess.Model != "claude-sonnet" {
+		t.Fatalf("expected launched session model claude-sonnet, got %q", sess.Model)
+	}
+
+	waitUntil(t, 3*time.Second, "turn complete", func() bool {
+		d, _ := mgr.GetSession("demo", sess.ID, 0)
+		return d != nil && d.Status == StatusIdle && d.Metrics.Turns == 1
+	})
+
+	spawner.mu.Lock()
+	proc := spawner.spawned[0]
+	spawner.mu.Unlock()
+
+	proc.mu.Lock()
+	methods := append([]string(nil), proc.calledMethods...)
+	setCfgCalls := append([]map[string]any(nil), proc.setConfigCalls...)
+	proc.mu.Unlock()
+
+	if len(methods) < 2 || methods[0] != "session/set_config_option" || methods[1] != "session/prompt" {
+		t.Fatalf("expected session/set_config_option before session/prompt, got %+v", methods)
+	}
+	if len(setCfgCalls) != 1 || firstString(setCfgCalls[0], "configId") != "llm_model" || firstString(setCfgCalls[0], "value") != "claude-sonnet" {
+		t.Fatalf("expected configId=llm_model value=claude-sonnet, got %+v", setCfgCalls)
+	}
+
+	turns, err := mgr.store.SessionTurnMetrics(sess.ID)
+	if err != nil || len(turns) != 1 || turns[0].Model != "claude-sonnet" {
+		t.Fatalf("expected turn metrics to record claude-sonnet, got %+v (err=%v)", turns, err)
 	}
 }

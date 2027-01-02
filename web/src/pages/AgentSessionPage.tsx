@@ -53,6 +53,7 @@ import type {
 } from "../api/types";
 import { AgentBadge, AgentStatusBadge } from "../components/AgentBadge";
 import { ConfirmDialog } from "../components/ConfirmDialog";
+import { MarkdownContent } from "../components/MarkdownContent";
 import { useAuth } from "../context/AuthContext";
 import { useRouter } from "../context/RouterContext";
 import { useToast } from "../context/ToastContext";
@@ -687,6 +688,80 @@ function ToolCallCard({ item }: { item: ToolTimelineItem }) {
   );
 }
 
+const UNKNOWN_MODEL_ERROR_RE = /unknown model|model not found/i;
+
+function getComposerConfigRank(opt: ConfigOption): number {
+  if (opt.category === "model" || opt.id === "model") {
+    return 0;
+  }
+  if (opt.category === "thought_level" || opt.id === "thought_level") {
+    return 1;
+  }
+  if (opt.category === "mode" || opt.id === "mode") {
+    return 2;
+  }
+  return -1;
+}
+
+function getComposerConfigOptions(options: ConfigOption[]): ConfigOption[] {
+  return options
+    .filter((opt) => getComposerConfigRank(opt) >= 0)
+    .sort((a, b) => getComposerConfigRank(a) - getComposerConfigRank(b));
+}
+
+function ConfigOptionSelect({
+  opt,
+  selectId,
+  disabled,
+  compact = false,
+  onChange,
+}: {
+  opt: ConfigOption;
+  selectId: string;
+  disabled: boolean;
+  compact?: boolean;
+  onChange: (value: string) => void;
+}) {
+  const currentVal = opt.currentValue ?? opt.value ?? "";
+  const choices = opt.options ?? [];
+  const label = opt.label || opt.name || opt.id;
+  const isUnknownCurrent =
+    currentVal.length > 0 && choices.length > 0 && !choices.some((c) => c.value === currentVal);
+
+  const toneClass = isUnknownCurrent
+    ? "border-amber-500/70 bg-amber-500/10 text-amber-900 dark:text-amber-200"
+    : "border-zinc-300 bg-zinc-50 text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100";
+
+  return (
+    <select
+      id={selectId}
+      value={currentVal}
+      disabled={disabled}
+      onChange={(event) => onChange(event.target.value)}
+      className={`${
+        compact
+          ? "max-w-[240px] rounded-lg border px-2 py-1 text-[11px]"
+          : "mt-1 w-full rounded-xl border px-2.5 py-1.5 text-xs"
+      } focus:border-sky-500 focus:outline-none disabled:opacity-60 ${toneClass}`}
+    >
+      {isUnknownCurrent ? (
+        <option value={currentVal} disabled>
+          Unknown ({currentVal}) — select a valid option
+        </option>
+      ) : currentVal === "" && choices.length > 0 ? (
+        <option value="" disabled>
+          Select {label}…
+        </option>
+      ) : null}
+      {choices.map((choice) => (
+        <option key={choice.value} value={choice.value}>
+          {choice.label || choice.name || choice.value}
+        </option>
+      ))}
+    </select>
+  );
+}
+
 function ThinkingBubble({ item }: { item: MessageTimelineItem }) {
   const [open, setOpen] = useState<boolean>(false);
   return (
@@ -703,8 +778,8 @@ function ThinkingBubble({ item }: { item: MessageTimelineItem }) {
         {open ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
       </button>
       {open ? (
-        <div className="border-t border-zinc-200/70 px-3 py-2.5 text-xs leading-relaxed whitespace-pre-wrap text-zinc-600 dark:border-zinc-800 dark:text-zinc-400">
-          {item.text}
+        <div className="border-t border-zinc-200/70 px-3 py-2.5 text-xs leading-relaxed text-zinc-600 dark:border-zinc-800 dark:text-zinc-400">
+          <MarkdownContent text={item.text} compact />
         </div>
       ) : null}
     </div>
@@ -1101,11 +1176,38 @@ export function AgentSessionPage({ workspaceName, sessionId }: AgentSessionPageP
   };
 
   const handlePromptKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) {
+      return;
+    }
+
+    const canSteerNow = Boolean(detail?.supportsSteering && detail.status === "working");
+    const isWorkingNow = detail?.status === "working";
+
     if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
       event.preventDefault();
-      const canSteer = Boolean(detail?.supportsSteering && detail.status === "working");
-      if (canSteer || detail?.status !== "working") {
-        void submitPrompt(canSteer);
+      if (!isWorkingNow || canSteerNow) {
+        void submitPrompt(canSteerNow);
+      }
+      return;
+    }
+
+    if (
+      event.key === "Enter" &&
+      !event.shiftKey &&
+      !event.altKey &&
+      !event.metaKey &&
+      !event.ctrlKey
+    ) {
+      const isTouchDevice =
+        typeof window !== "undefined" &&
+        typeof window.matchMedia === "function" &&
+        window.matchMedia("(pointer: coarse)").matches;
+      if (isTouchDevice) {
+        return;
+      }
+      event.preventDefault();
+      if (!isWorkingNow || canSteerNow) {
+        void submitPrompt(canSteerNow);
       }
     }
   };
@@ -1188,6 +1290,10 @@ export function AgentSessionPage({ workspaceName, sessionId }: AgentSessionPageP
         current
           ? {
               ...current,
+              status: updated.status,
+              lastError: updated.lastError,
+              needsLogin: updated.needsLogin,
+              loginCommand: updated.loginCommand,
               model: updated.model,
               mode: updated.mode,
               configOptions: updated.configOptions,
@@ -1267,6 +1373,7 @@ export function AgentSessionPage({ workspaceName, sessionId }: AgentSessionPageP
   const toolCountEntries = Object.entries(detail.metrics.toolCounts ?? {}).sort(
     ([, a], [, b]) => b - a,
   );
+  const composerConfigOptions = getComposerConfigOptions(detail.configOptions);
 
   return (
     <div className="space-y-4">
@@ -1412,7 +1519,14 @@ export function AgentSessionPage({ workspaceName, sessionId }: AgentSessionPageP
       ) : detail.lastError ? (
         <div className="flex items-start gap-2 rounded-2xl border border-rose-500/35 bg-rose-500/10 p-3.5 text-xs text-rose-700 dark:text-rose-200">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-          <span className="flex-1">{detail.lastError}</span>
+          <div className="min-w-0 flex-1 space-y-1">
+            <div>{detail.lastError}</div>
+            {UNKNOWN_MODEL_ERROR_RE.test(detail.lastError) ? (
+              <p className="font-medium text-amber-800 dark:text-amber-300">
+                Pick a supported model in the selector below and resend your prompt.
+              </p>
+            ) : null}
+          </div>
         </div>
       ) : null}
 
@@ -1500,13 +1614,13 @@ export function AgentSessionPage({ workspaceName, sessionId }: AgentSessionPageP
                       className={`flex ${isUser ? "justify-end" : "justify-start"}`}
                     >
                       <div
-                        className={`max-w-[90%] rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed whitespace-pre-wrap sm:max-w-[82%] ${
+                        className={`max-w-[90%] rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed sm:max-w-[82%] ${
                           isUser
-                            ? "bg-sky-600 text-white"
-                            : "border border-zinc-200 bg-zinc-50 text-zinc-900 dark:border-zinc-800 dark:bg-zinc-950/75 dark:text-zinc-100"
+                            ? "whitespace-pre-wrap break-words bg-sky-600 text-white"
+                            : "min-w-0 border border-zinc-200 bg-zinc-50 text-zinc-900 dark:border-zinc-800 dark:bg-zinc-950/75 dark:text-zinc-100"
                         }`}
                       >
-                        {item.text}
+                        {isUser ? item.text : <MarkdownContent text={item.text} />}
                         {!item.complete && !isUser ? (
                           <span className="ml-1 inline-block h-3.5 w-1.5 animate-pulse rounded-xs bg-sky-500 align-middle" />
                         ) : null}
@@ -1552,7 +1666,14 @@ export function AgentSessionPage({ workspaceName, sessionId }: AgentSessionPageP
                     className="flex items-start gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-700 dark:text-rose-200"
                   >
                     <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                    <span>{item.message}</span>
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div>{item.message}</div>
+                      {UNKNOWN_MODEL_ERROR_RE.test(item.message) ? (
+                        <p className="font-medium text-amber-800 dark:text-amber-300">
+                          Pick a supported model in the selector below and resend your prompt.
+                        </p>
+                      ) : null}
+                    </div>
                   </div>
                 );
               })
@@ -1681,6 +1802,35 @@ export function AgentSessionPage({ workspaceName, sessionId }: AgentSessionPageP
               }}
               className="border-t border-zinc-200 p-3 dark:border-zinc-800"
             >
+              {composerConfigOptions.length > 0 ? (
+                <div
+                  aria-label="Session quick settings"
+                  className="mb-2.5 flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-zinc-100 pb-2.5 dark:border-zinc-800/80"
+                >
+                  {composerConfigOptions.map((opt) => {
+                    const selectId = `composer-config-${opt.id}`;
+                    const label = opt.label || opt.name || opt.id;
+                    return (
+                      <div key={opt.id} className="flex items-center gap-1.5">
+                        <label
+                          htmlFor={selectId}
+                          className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400"
+                        >
+                          {label}
+                        </label>
+                        <ConfigOptionSelect
+                          opt={opt}
+                          selectId={selectId}
+                          compact
+                          disabled={updatingConfigId === opt.id}
+                          onChange={(value) => void handleConfigChange(opt.id, value)}
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : null}
+
               <div className="flex items-end gap-2">
                 <textarea
                   ref={textareaRef}
@@ -1692,12 +1842,12 @@ export function AgentSessionPage({ workspaceName, sessionId }: AgentSessionPageP
                   disabled={sendingPrompt || (isWorking && !canSteer)}
                   placeholder={
                     canSteer
-                      ? "Steer active turn… (Cmd/Ctrl+Enter)"
+                      ? "Steer active turn… (Enter to send, Shift+Enter for new line)"
                       : isWorking
                         ? "Agent is working… Stop Turn to interrupt"
-                        : "Message agent… (Cmd/Ctrl+Enter to send)"
+                        : "Message agent… (Enter to send, Shift+Enter for new line)"
                   }
-                  className="max-h-40 min-h-[42px] flex-1 resize-none rounded-xl border border-zinc-300 bg-zinc-50 px-3.5 py-2.5 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-sky-500 focus:outline-none disabled:opacity-60 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                  className="max-h-40 min-h-[42px] flex-1 resize-none overflow-y-auto rounded-xl border border-zinc-300 bg-zinc-50 px-3.5 py-2.5 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-sky-500 focus:outline-none disabled:opacity-60 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                 />
 
                 {canSteer ? (
@@ -1813,7 +1963,6 @@ export function AgentSessionPage({ workspaceName, sessionId }: AgentSessionPageP
               </div>
               <div className="mt-3 space-y-3">
                 {detail.configOptions.map((opt) => {
-                  const currentVal = opt.currentValue ?? opt.value ?? "";
                   const selectId = `config-${opt.id}`;
                   return (
                     <div key={opt.id}>
@@ -1823,19 +1972,12 @@ export function AgentSessionPage({ workspaceName, sessionId }: AgentSessionPageP
                       >
                         {opt.label || opt.name || opt.id}
                       </label>
-                      <select
-                        id={selectId}
-                        value={currentVal}
+                      <ConfigOptionSelect
+                        opt={opt}
+                        selectId={selectId}
                         disabled={readOnly || isArchived || updatingConfigId === opt.id}
-                        onChange={(event) => void handleConfigChange(opt.id, event.target.value)}
-                        className="mt-1 w-full rounded-xl border border-zinc-300 bg-zinc-50 px-2.5 py-1.5 text-xs text-zinc-900 focus:border-sky-500 focus:outline-none disabled:opacity-60 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-                      >
-                        {(opt.options ?? []).map((choice) => (
-                          <option key={choice.value} value={choice.value}>
-                            {choice.label || choice.name || choice.value}
-                          </option>
-                        ))}
-                      </select>
+                        onChange={(value) => void handleConfigChange(opt.id, value)}
+                      />
                       {opt.description ? (
                         <p className="mt-0.5 text-[11px] text-zinc-500 dark:text-zinc-400">
                           {opt.description}
