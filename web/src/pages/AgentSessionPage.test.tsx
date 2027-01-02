@@ -485,6 +485,18 @@ describe("AgentSessionPage UI rendering, composer, and model selection", () => {
             { value: "medium", label: "Medium" },
           ],
         },
+        {
+          id: "mode",
+          category: "mode",
+          label: "Mode",
+          currentValue: "default",
+          options: [
+            { value: "default", label: "Default" },
+            { value: "accept-edits", label: "Accept edits" },
+            { value: "plan", label: "Plan" },
+            { value: "dangerously-skip-permissions", label: "Skip permissions" },
+          ],
+        },
       ],
     });
 
@@ -561,6 +573,21 @@ describe("AgentSessionPage UI rendering, composer, and model selection", () => {
 
     await waitFor(() => {
       expect(modelSelect.value).toBe("gemini-2.5-pro");
+    });
+
+    // Switching Mode to dangerously-skip-permissions applies caution styling and calls PATCH .../config
+    const modeSelect = within(quickBar).getByLabelText("Mode") as HTMLSelectElement;
+    fireEvent.change(modeSelect, { target: { value: "dangerously-skip-permissions" } });
+
+    await waitFor(() => {
+      expect(patchBodies).toContainEqual({
+        configId: "mode",
+        value: "dangerously-skip-permissions",
+      });
+    });
+    await waitFor(() => {
+      expect(modeSelect.value).toBe("dangerously-skip-permissions");
+      expect(modeSelect.className).toContain("border-rose-500/60");
     });
   });
 });

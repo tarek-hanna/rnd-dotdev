@@ -363,7 +363,7 @@ describe("AgentsPage", () => {
 
     // Metrics strip
     const metricsSection = await screen.findByLabelText("Usage metrics and consumption");
-    expect(within(metricsSection).getByText("36.6k / 10.0k")).toBeInTheDocument();
+    expect(await within(metricsSection).findByText("36.6k / 10.0k")).toBeInTheDocument();
     expect(within(metricsSection).getByText("Cached: 13.0k")).toBeInTheDocument();
     expect(within(metricsSection).getAllByText("$0.42")).toHaveLength(2);
     expect(within(metricsSection).getByText("12 turns")).toBeInTheDocument();
