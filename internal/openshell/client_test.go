@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -193,5 +194,279 @@ func TestFormatStartSandboxErrorHint(t *testing.T) {
 	plainErr := formatStartSandboxError("dotdev-rnd-dotdev", "rnd-dotdev", baseErr, "some other error")
 	if strings.Contains(plainErr.Error(), "Hint:") {
 		t.Fatalf("unexpected hint on unrelated error: %v", plainErr)
+	}
+}
+
+func TestGatewayTOMLPathsForOS(t *testing.T) {
+	home := "/home/dev"
+	customXDG := "/tmp/xdg-config"
+
+	cases := []struct {
+		name         string
+		goos         string
+		appleSilicon bool
+		xdg          string
+		home         string
+		want         []string
+	}{
+		{
+			name:         "darwin apple silicon without xdg",
+			goos:         "darwin",
+			appleSilicon: true,
+			xdg:          "",
+			home:         home,
+			want: []string{
+				"/opt/homebrew/var/openshell/gateway.toml",
+				"/usr/local/var/openshell/gateway.toml",
+				filepath.Join(home, ".config", "openshell", "gateway.toml"),
+			},
+		},
+		{
+			name:         "darwin apple silicon with xdg",
+			goos:         "darwin",
+			appleSilicon: true,
+			xdg:          customXDG,
+			home:         home,
+			want: []string{
+				"/opt/homebrew/var/openshell/gateway.toml",
+				"/usr/local/var/openshell/gateway.toml",
+				filepath.Join(customXDG, "openshell", "gateway.toml"),
+				filepath.Join(home, ".config", "openshell", "gateway.toml"),
+			},
+		},
+		{
+			name:         "darwin intel",
+			goos:         "darwin",
+			appleSilicon: false,
+			xdg:          "",
+			home:         home,
+			want: []string{
+				"/usr/local/var/openshell/gateway.toml",
+				"/opt/homebrew/var/openshell/gateway.toml",
+				filepath.Join(home, ".config", "openshell", "gateway.toml"),
+			},
+		},
+		{
+			name:         "linux without xdg",
+			goos:         "linux",
+			appleSilicon: false,
+			xdg:          "",
+			home:         home,
+			want: []string{
+				filepath.Join(home, ".config", "openshell", "gateway.toml"),
+				"/etc/openshell/gateway.toml",
+				"/var/lib/openshell/gateway.toml",
+			},
+		},
+		{
+			name:         "linux with xdg",
+			goos:         "linux",
+			appleSilicon: false,
+			xdg:          customXDG,
+			home:         home,
+			want: []string{
+				filepath.Join(customXDG, "openshell", "gateway.toml"),
+				filepath.Join(home, ".config", "openshell", "gateway.toml"),
+				"/etc/openshell/gateway.toml",
+				"/var/lib/openshell/gateway.toml",
+			},
+		},
+		{
+			name:         "linux deduplicates xdg equal to ~/.config",
+			goos:         "linux",
+			appleSilicon: false,
+			xdg:          filepath.Join(home, ".config"),
+			home:         home,
+			want: []string{
+				filepath.Join(home, ".config", "openshell", "gateway.toml"),
+				"/etc/openshell/gateway.toml",
+				"/var/lib/openshell/gateway.toml",
+			},
+		},
+		{
+			name:         "default os",
+			goos:         "freebsd",
+			appleSilicon: false,
+			xdg:          customXDG,
+			home:         home,
+			want: []string{
+				filepath.Join(customXDG, "openshell", "gateway.toml"),
+				filepath.Join(home, ".config", "openshell", "gateway.toml"),
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := gatewayTOMLPathsForOS(tc.goos, tc.appleSilicon, tc.xdg, tc.home)
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("gatewayTOMLPathsForOS(%q, %v, %q, %q) =\n  %v\nwant:\n  %v",
+					tc.goos, tc.appleSilicon, tc.xdg, tc.home, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestCheckAllowDriverConfig(t *testing.T) {
+	t.Run("base gateway.toml enabled", func(t *testing.T) {
+		dir := t.TempDir()
+		gwPath := filepath.Join(dir, "gateway.toml")
+		content := "[openshell.drivers.docker]\nallow_driver_config = true\n"
+		if err := os.WriteFile(gwPath, []byte(content), 0o600); err != nil {
+			t.Fatalf("write gateway.toml: %v", err)
+		}
+		found, matched, unreadable := checkAllowDriverConfig(gwPath)
+		if !found || matched != gwPath || unreadable {
+			t.Fatalf("got (%v, %q, %v), want (true, %q, false)", found, matched, unreadable, gwPath)
+		}
+	})
+
+	t.Run("drop-in gateway.d/*.toml enabled", func(t *testing.T) {
+		dir := t.TempDir()
+		gwPath := filepath.Join(dir, "gateway.toml")
+		if err := os.WriteFile(gwPath, []byte("[openshell]\nlog_level = \"info\"\n"), 0o600); err != nil {
+			t.Fatalf("write gateway.toml: %v", err)
+		}
+		dropDir := filepath.Join(dir, "gateway.d")
+		if err := os.MkdirAll(dropDir, 0o755); err != nil {
+			t.Fatalf("mkdir gateway.d: %v", err)
+		}
+		dropPath := filepath.Join(dropDir, "10-dotdev.toml")
+		if err := os.WriteFile(dropPath, []byte("[openshell.drivers.docker]\nallow_driver_config = true\n"), 0o600); err != nil {
+			t.Fatalf("write drop-in: %v", err)
+		}
+		found, matched, unreadable := checkAllowDriverConfig(gwPath)
+		if !found || matched != dropPath || unreadable {
+			t.Fatalf("got (%v, %q, %v), want (true, %q, false)", found, matched, unreadable, dropPath)
+		}
+	})
+
+	t.Run("drop-in only without base file", func(t *testing.T) {
+		dir := t.TempDir()
+		gwPath := filepath.Join(dir, "gateway.toml")
+		dropDir := filepath.Join(dir, "gateway.d")
+		if err := os.MkdirAll(dropDir, 0o755); err != nil {
+			t.Fatalf("mkdir gateway.d: %v", err)
+		}
+		dropPath := filepath.Join(dropDir, "99-docker.toml")
+		if err := os.WriteFile(dropPath, []byte("[openshell.drivers.docker]\nallow_driver_config=true\n"), 0o600); err != nil {
+			t.Fatalf("write drop-in: %v", err)
+		}
+		found, matched, unreadable := checkAllowDriverConfig(gwPath)
+		if !found || matched != dropPath || unreadable {
+			t.Fatalf("got (%v, %q, %v), want (true, %q, false)", found, matched, unreadable, dropPath)
+		}
+	})
+
+	t.Run("combined base section and drop-in setting", func(t *testing.T) {
+		dir := t.TempDir()
+		gwPath := filepath.Join(dir, "gateway.toml")
+		if err := os.WriteFile(gwPath, []byte("[openshell.drivers.docker]\n"), 0o600); err != nil {
+			t.Fatalf("write gateway.toml: %v", err)
+		}
+		dropDir := filepath.Join(dir, "gateway.d")
+		if err := os.MkdirAll(dropDir, 0o755); err != nil {
+			t.Fatalf("mkdir gateway.d: %v", err)
+		}
+		dropPath := filepath.Join(dropDir, "10-allow.toml")
+		if err := os.WriteFile(dropPath, []byte("allow_driver_config = true\n"), 0o600); err != nil {
+			t.Fatalf("write drop-in: %v", err)
+		}
+		found, matched, unreadable := checkAllowDriverConfig(gwPath)
+		if !found || matched != dropPath || unreadable {
+			t.Fatalf("got (%v, %q, %v), want (true, %q, false)", found, matched, unreadable, dropPath)
+		}
+	})
+
+	t.Run("missing allow_driver_config or commented out", func(t *testing.T) {
+		dir := t.TempDir()
+		gwPath := filepath.Join(dir, "gateway.toml")
+		content := "[openshell.drivers.docker]\n# allow_driver_config = true\nallow_driver_config = false\n"
+		if err := os.WriteFile(gwPath, []byte(content), 0o600); err != nil {
+			t.Fatalf("write gateway.toml: %v", err)
+		}
+		found, matched, unreadable := checkAllowDriverConfig(gwPath)
+		if found || matched != gwPath || unreadable {
+			t.Fatalf("got (%v, %q, %v), want (false, %q, false)", found, matched, unreadable, gwPath)
+		}
+	})
+
+	t.Run("missing file and no drop-ins", func(t *testing.T) {
+		dir := t.TempDir()
+		gwPath := filepath.Join(dir, "gateway.toml")
+		found, matched, unreadable := checkAllowDriverConfig(gwPath)
+		if found || matched != gwPath || !unreadable {
+			t.Fatalf("got (%v, %q, %v), want (false, %q, true)", found, matched, unreadable, gwPath)
+		}
+	})
+}
+
+func TestDoctorHelpersForOS(t *testing.T) {
+	if got := dockerCheckNameForOS("darwin"); got != "Docker Desktop" {
+		t.Fatalf("dockerCheckNameForOS(darwin) = %q, want Docker Desktop", got)
+	}
+	if got := dockerCheckNameForOS("linux"); got != "Docker Engine" {
+		t.Fatalf("dockerCheckNameForOS(linux) = %q, want Docker Engine", got)
+	}
+	if got := dockerCheckNameForOS("windows"); got != "Docker" {
+		t.Fatalf("dockerCheckNameForOS(windows) = %q, want Docker", got)
+	}
+
+	// formatDockerErrorForOS
+	permErr := formatDockerErrorForOS("linux", "permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock")
+	if !strings.Contains(permErr, "sudo usermod -aG docker $USER") {
+		t.Fatalf("linux permission denied hint = %q, want usermod -aG docker hint", permErr)
+	}
+
+	stoppedErr := formatDockerErrorForOS("linux", "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?")
+	if !strings.Contains(stoppedErr, "sudo systemctl enable --now docker") {
+		t.Fatalf("linux daemon stopped hint = %q, want systemctl enable --now docker hint", stoppedErr)
+	}
+
+	connRefusedErr := formatDockerErrorForOS("linux", "dial unix /var/run/docker.sock: connect: connection refused")
+	if !strings.Contains(connRefusedErr, "sudo systemctl enable --now docker") {
+		t.Fatalf("linux connection refused hint = %q, want systemctl enable --now docker hint", connRefusedErr)
+	}
+
+	noSuchFileErr := formatDockerErrorForOS("linux", "dial unix /var/run/docker.sock: connect: no such file or directory")
+	if !strings.Contains(noSuchFileErr, "sudo systemctl enable --now docker") {
+		t.Fatalf("linux no such file hint = %q, want systemctl enable --now docker hint", noSuchFileErr)
+	}
+
+	genericLinuxErr := formatDockerErrorForOS("linux", "unexpected daemon error\nsecond line")
+	if !strings.Contains(genericLinuxErr, "daemon not reachable") || !strings.Contains(genericLinuxErr, "unexpected daemon error") || strings.Contains(genericLinuxErr, "second line") {
+		t.Fatalf("linux generic error = %q", genericLinuxErr)
+	}
+
+	macErr := formatDockerErrorForOS("darwin", "Cannot connect to the Docker daemon")
+	if !strings.Contains(macErr, "Docker Desktop") {
+		t.Fatalf("darwin docker error = %q, want Docker Desktop hint", macErr)
+	}
+
+	otherErr := formatDockerErrorForOS("freebsd", "some error")
+	if otherErr != "daemon not reachable" {
+		t.Fatalf("other docker error = %q, want daemon not reachable", otherErr)
+	}
+
+	// gatewayUnreachableHintForOS
+	if got := gatewayUnreachableHintForOS("darwin"); !strings.Contains(got, "Docker Desktop") || !strings.Contains(got, "brew services restart openshell") {
+		t.Fatalf("gatewayUnreachableHintForOS(darwin) = %q", got)
+	}
+	if got := gatewayUnreachableHintForOS("linux"); !strings.Contains(got, "systemctl --user enable --now openshell-gateway") || !strings.Contains(got, "journalctl --user -u openshell-gateway -n 50") {
+		t.Fatalf("gatewayUnreachableHintForOS(linux) = %q", got)
+	}
+	if got := gatewayUnreachableHintForOS("freebsd"); !strings.Contains(got, "openshell status") {
+		t.Fatalf("gatewayUnreachableHintForOS(freebsd) = %q", got)
+	}
+
+	// gatewayRestartHintForOS
+	if got := gatewayRestartHintForOS("darwin"); got != "`brew services restart openshell`" {
+		t.Fatalf("gatewayRestartHintForOS(darwin) = %q", got)
+	}
+	if got := gatewayRestartHintForOS("linux"); got != "`systemctl --user restart openshell-gateway`" {
+		t.Fatalf("gatewayRestartHintForOS(linux) = %q", got)
+	}
+	if got := gatewayRestartHintForOS("freebsd"); got != "restart openshell-gateway" {
+		t.Fatalf("gatewayRestartHintForOS(freebsd) = %q", got)
 	}
 }

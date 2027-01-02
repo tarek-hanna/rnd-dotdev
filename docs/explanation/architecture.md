@@ -1,12 +1,12 @@
 # `dotdev` Architecture & Design
 
-`dotdev` v2 consolidates everything into a **single unified CLI** for macOS built on **NVIDIA OpenShell**, **Docker Desktop**, and **Tailscale** — one mental model, zero custom proxy/secrets daemons, and a single Docker Desktop VM.
+`dotdev` v2 consolidates everything into a **single unified CLI** for **macOS** and **Linux (Ubuntu/Debian)** built on **NVIDIA OpenShell**, **Docker** (Docker Desktop on macOS or Docker Engine on Linux), and **Tailscale** — one mental model, zero custom proxy/secrets daemons, and consistent sandbox isolation across both host platforms.
 
 ## Architecture & Wiring Diagram
 
 ```mermaid
 flowchart TB
-    User["macOS Host / User"] --> CLI["dotdev CLI (~/.local/bin/dotdev)"]
+    User["macOS / Linux Host / User"] --> CLI["dotdev CLI (~/.local/bin/dotdev)"]
     CLI -->|"update [--check]"| Releases["GitHub Releases + checksums.txt"]
     CLI -->|"remote opencode"| TS["Tailscale serve (host-only HTTPS)"]
 
@@ -20,9 +20,9 @@ flowchart TB
     CLI --> GlobalCfg
     CLI --> WSFiles
 
-    subgraph Gateway["OpenShell Control Plane (macOS Host)"]
+    subgraph Gateway["OpenShell Control Plane (macOS Homebrew or Linux systemd)"]
         OSCLI["openshell CLI (0.1.13)"]
-        GW["openshell-gateway (Homebrew sh.brew.openshell, mTLS https://127.0.0.1:17670)"]
+        GW["openshell-gateway (sh.brew.openshell or systemd user service, mTLS https://127.0.0.1:17670)"]
         Driver["openshell-driver-docker (v0.1.12, allow_driver_config = true)"]
         OSCLI -->|"mTLS"| GW
         GW -->|"Unix socket"| Driver
@@ -31,7 +31,7 @@ flowchart TB
     CLI --> OSCLI
     WSFiles -.->|"--policy"| OSCLI
 
-    subgraph DockerVM["Docker Desktop (Single Linux VM, Host Networking Enabled)"]
+    subgraph DockerRuntime["Docker Runtime (Docker Desktop Host Networking on macOS / Docker Engine on Linux)"]
         Driver --> SupA["openshell-supervisor (Workspace A)"]
         Driver --> SupB["openshell-supervisor (Workspace B)"]
 
@@ -49,6 +49,25 @@ flowchart TB
     GHCR -.->|"auto-pull"| SandboxB
     SupA -->|"Allowed HTTPS (443) + provider swap"| ExternalA["GitHub, OpenRouter, Gemini, Installer Hosts"]
     SupB -->|"Allowed HTTPS (443) + provider swap"| ExternalB["GitHub, OpenRouter, Gemini, Installer Hosts"]
+```
+
+## Host Platform Support
+
+- **macOS (Apple Silicon `arm64` & Intel `amd64`):** Docker Desktop with **Settings → Resources → Network → Enable host networking**, Homebrew `openshell` (`sh.brew.openshell` service), and gateway config at `/opt/homebrew/var/openshell/gateway.toml` (or `/usr/local/var/openshell/gateway.toml` on Intel), restarted via `brew services restart openshell`.
+- **Linux (Ubuntu / Debian, `amd64` & `arm64`):** Docker Engine (`sudo systemctl enable --now docker` and `sudo usermod -aG docker "$USER"`), OpenShell gateway managed via the `systemd` user service (`systemctl --user enable --now openshell-gateway`), and gateway config at `~/.config/openshell/gateway.toml` (or `$XDG_CONFIG_HOME/openshell/gateway.toml`, `/etc/openshell/gateway.toml`, or `gateway.d/*.toml` drop-ins), restarted via `systemctl --user restart openshell-gateway`.
+
+Both platforms require the following `gateway.toml` configuration (or equivalent `gateway.d/*.toml` drop-in on Linux):
+
+```toml
+[openshell]
+version = 2
+
+[openshell.gateway]
+compute_driver = "docker"
+
+[openshell.drivers.docker]
+socket_path = "/var/run/docker.sock"
+allow_driver_config = true
 ```
 
 ## Key Design Decisions
@@ -79,7 +98,7 @@ flowchart TB
   - Managed workspace SSH blocks live in `~/.config/dotdev/openshell/ssh_config` (`0600`) and are loaded via a single prepended `Include` line in `~/.ssh/config`. Blocks are removed on `dotdev delete`.
   - Remote editor servers (`vscode-server`, `zed-remote-server`) are intentionally lazy/ephemeral (not symlinked into `/workspace/config`) and rely on host-side download/upload (`remote.SSH.localServerDownload: "always"` for VS Code; `upload_binary_over_ssh: true` for Zed).
   - `dotdev config show --ssh [-w <ws>]` prints the editor-agnostic SSH config entry without mutating `~/.ssh/config`.
-- **Primary gateway mode:** Homebrew `sh.brew.openshell` with mTLS (`https://127.0.0.1:17670`). Legacy plaintext `--disable-tls` and dead Compose fallbacks are removed. `dotdev doctor` checks Docker Desktop, `openshell`, `openshell-driver-docker`, mTLS gateway reachability (which fails if host networking is disabled), and `allow_driver_config = true`.
+- **Primary gateway mode:** local mTLS gateway (`https://127.0.0.1:17670`) managed via Homebrew `sh.brew.openshell` on macOS or the `openshell-gateway` `systemd` user service on Linux. Legacy plaintext `--disable-tls` and dead Compose fallbacks are removed. `dotdev doctor` runs OS-aware checks for Docker Desktop (macOS) or Docker Engine + socket permissions (Linux), `openshell`, `openshell-driver-docker`, mTLS gateway reachability (which fails if host networking is disabled on macOS), and `allow_driver_config = true` in platform `gateway.toml` / `gateway.d/*.toml`.
 - **Networking & remote access:** outbound is HTTPS `443` (`protocol: rest`, `enforcement: enforce`) to allowlisted hosts from allowlisted `binaries`. Previews use loopback forwarding; `agent --remote opencode` uses host-only `tailscale serve`.
 - **Commit signing (`dotdev gh`):** optional, global by default (`~/.config/dotdev/openshell/gh/`, `0700` dir, `0600` key), overridable per workspace (`-w <name>`). Supports generating a dedicated `ed25519` signing key or importing an existing key file (warns on default host auth keys). Syncs the key and `/workspace/config/gitconfig` (`gpg.format = ssh`, `commit.gpgsign = true`) into sandboxes over stdin (never argv or host `~/.ssh` bind mounts).
 - **Zero Docker SDK dependency:** `go.mod` depends only on `cobra`, `golang.org/x/term`, and `yaml.v3`.

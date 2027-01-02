@@ -146,8 +146,12 @@ func releaseAssetName() string {
 			arch = "arm64"
 		}
 	}
+	return releaseAssetNameForPlatform(osName, arch)
+}
+
+func releaseAssetNameForPlatform(osName, arch string) string {
 	switch osName + "/" + arch {
-	case "darwin/arm64", "darwin/amd64", "linux/amd64":
+	case "darwin/arm64", "darwin/amd64", "linux/amd64", "linux/arm64":
 		return fmt.Sprintf("dotdev-%s-%s", osName, arch)
 	default:
 		return ""

@@ -4,9 +4,42 @@ Create an isolated OpenShell workspace, run an AI agent inside it, and clean up 
 
 ## Prerequisites
 
-- macOS (Apple Silicon `arm64` or Intel `amd64`)
+### macOS (Apple Silicon `arm64` & Intel `amd64`)
+
 - Docker Desktop running with **Settings → Resources → Network → Enable host networking**
-- OpenShell gateway configured with `allow_driver_config = true` under `[openshell.drivers.docker]` in `/opt/homebrew/var/openshell/gateway.toml` (restart with `brew services restart openshell`)
+- Homebrew `openshell` (`sh.brew.openshell` service) configured at `/opt/homebrew/var/openshell/gateway.toml` (or `/usr/local/var/openshell/gateway.toml` on Intel)
+- After updating `gateway.toml`, restart with `brew services restart openshell`
+
+### Linux (Ubuntu / Debian, `amd64` & `arm64`)
+
+- Docker Engine enabled and accessible to your user:
+
+  ```bash
+  sudo systemctl enable --now docker
+  sudo usermod -aG docker "$USER"
+  ```
+
+- OpenShell gateway enabled via the `systemd` user service:
+
+  ```bash
+  systemctl --user enable --now openshell-gateway
+  ```
+
+- Gateway configured at `~/.config/openshell/gateway.toml` (or `$XDG_CONFIG_HOME/openshell/gateway.toml`, `/etc/openshell/gateway.toml`, or `gateway.d/*.toml` drop-ins), then restart with `systemctl --user restart openshell-gateway`
+
+### Required `gateway.toml` Snippet (macOS & Linux)
+
+```toml
+[openshell]
+version = 2
+
+[openshell.gateway]
+compute_driver = "docker"
+
+[openshell.drivers.docker]
+socket_path = "/var/run/docker.sock"
+allow_driver_config = true
+```
 
 ## 1. Install `dotdev`
 

@@ -1,6 +1,10 @@
 package cli
 
-import "testing"
+import (
+	"path/filepath"
+	"reflect"
+	"testing"
+)
 
 func TestBuildEditorRemoteURIs(t *testing.T) {
 	host := "openshell-dotdev-rnd-dotdev.default"
@@ -48,5 +52,28 @@ func TestIsSandboxRunning(t *testing.T) {
 		if got := isSandboxRunning(tc.status); got != tc.want {
 			t.Errorf("isSandboxRunning(%q) = %v, want %v", tc.status, got, tc.want)
 		}
+	}
+}
+
+func TestEditorFallbackPathsForOS(t *testing.T) {
+	home := "/home/dev"
+	cases := []struct {
+		name   string
+		goos   string
+		editor string
+		want   []string
+	}{
+		{"darwin code", "darwin", "code", []string{macOSVSCodeBin}},
+		{"darwin zed", "darwin", "zed", []string{macOSZedBin}},
+		{"linux code", "linux", "code", []string{"/usr/bin/code", "/snap/bin/code"}},
+		{"linux zed", "linux", "zed", []string{filepath.Join(home, ".local", "bin", "zed")}},
+		{"other", "windows", "code", nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := editorFallbackPathsForOS(tc.goos, tc.editor, home); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("editorFallbackPathsForOS(%q, %q, %q) = %v, want %v", tc.goos, tc.editor, home, got, tc.want)
+			}
+		})
 	}
 }

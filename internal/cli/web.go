@@ -153,7 +153,7 @@ code and short code on startup; press Ctrl+C to stop and clean up Tailscale Serv
 
 			printWebBanner(cmd.OutOrStdout(), localURL, remoteURL, readOnlyFlag, pairing, termQR)
 
-			if !noOpenFlag && runtime.GOOS == "darwin" {
+			if !noOpenFlag {
 				openBrowserURL(localURL)
 			}
 
@@ -369,11 +369,29 @@ func printRevokePairing(out io.Writer, pairing web.PairingCode) {
 	_, _ = io.WriteString(out, buf.String())
 }
 
+func browserOpenerForOS(goos, display, waylandDisplay string) string {
+	switch goos {
+	case "darwin":
+		return "open"
+	case "linux":
+		if strings.TrimSpace(display) != "" || strings.TrimSpace(waylandDisplay) != "" {
+			return "xdg-open"
+		}
+		return ""
+	default:
+		return ""
+	}
+}
+
 func openBrowserURL(target string) {
-	openBin, err := exec.LookPath("open")
+	opener := browserOpenerForOS(runtime.GOOS, os.Getenv("DISPLAY"), os.Getenv("WAYLAND_DISPLAY"))
+	if opener == "" {
+		return
+	}
+	bin, err := exec.LookPath(opener)
 	if err != nil {
 		return
 	}
 	// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
-	_ = exec.Command(openBin, target).Start()
+	_ = exec.Command(bin, target).Start()
 }

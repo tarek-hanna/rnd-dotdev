@@ -1,19 +1,51 @@
 # dotdev
 
-Run isolated NVIDIA OpenShell AI agent workspaces on macOS over a single Docker Desktop VM.
+Run isolated NVIDIA OpenShell AI agent workspaces on macOS and Linux (Ubuntu/Debian) over Docker.
 
 ## Prerequisites
 
-- macOS (Apple Silicon `arm64` or Intel `amd64`)
-- [Docker Desktop for Mac](https://docs.docker.com/desktop/setup/install/mac-install/) with **Settings → Resources → Network → Enable host networking**
-- OpenShell gateway config in `/opt/homebrew/var/openshell/gateway.toml` (then run `brew services restart openshell`):
+### macOS (Apple Silicon `arm64` & Intel `amd64`)
 
-  ```toml
-  [openshell.drivers.docker]
-  allow_driver_config = true
+- [Docker Desktop for Mac](https://docs.docker.com/desktop/setup/install/mac-install/) with **Settings → Resources → Network → Enable host networking**
+- Homebrew `openshell` (`sh.brew.openshell` service)
+- Gateway config at `/opt/homebrew/var/openshell/gateway.toml` (or `/usr/local/var/openshell/gateway.toml` on Intel), then restart with `brew services restart openshell`
+
+### Linux (Ubuntu / Debian, `amd64` & `arm64`)
+
+- [Docker Engine](https://docs.docker.com/engine/install/) running and accessible to your user:
+
+  ```bash
+  sudo systemctl enable --now docker
+  sudo usermod -aG docker "$USER"
   ```
 
-- Go `1.26+`, [Bun](https://bun.sh), and [`just`](https://github.com/casey/just) (only if building from source)
+- OpenShell gateway managed via the `systemd` user service:
+
+  ```bash
+  systemctl --user enable --now openshell-gateway
+  ```
+
+- Gateway config at `~/.config/openshell/gateway.toml` (or `$XDG_CONFIG_HOME/openshell/gateway.toml`, `/etc/openshell/gateway.toml`, or `gateway.d/*.toml` drop-ins), then restart with `systemctl --user restart openshell-gateway`
+
+### Required OpenShell Gateway Config (macOS & Linux)
+
+Ensure your platform `gateway.toml` (or a `gateway.d/*.toml` drop-in on Linux) enables the Docker compute driver and `allow_driver_config`:
+
+```toml
+[openshell]
+version = 2
+
+[openshell.gateway]
+compute_driver = "docker"
+
+[openshell.drivers.docker]
+socket_path = "/var/run/docker.sock"
+allow_driver_config = true
+```
+
+### Building from Source (Optional)
+
+- Go `1.26+`, [Bun](https://bun.sh), and [`just`](https://github.com/casey/just)
 
 ## Install
 

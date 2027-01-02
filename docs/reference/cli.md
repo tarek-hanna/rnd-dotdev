@@ -77,8 +77,8 @@ Global by default under `~/.config/dotdev/openshell/gh/`. Pass `-w <ws>` to over
 | `dotdev config add-host <host>` | Add a host to global `allow_hosts`, lint, and push live to running workspaces | |
 | `dotdev config remove-host <host>` | Remove a custom host from global `allow_hosts`, lint, and push live to running workspaces | |
 | `dotdev completion <bash\|zsh\|fish\|powershell>` | Generate shell completion scripts (includes `-w`/`--workspace` name completion) | |
-| `dotdev doctor` | Verify host prerequisites (Docker Desktop, OpenShell, mTLS gateway, `allow_driver_config`) | |
-| `dotdev update` | Download, verify SHA-256, and replace the binary | `--check` |
+| `dotdev doctor` | Run OS-aware host prerequisite checks (Docker Desktop on macOS or Docker Engine + socket permissions on Linux, OpenShell CLI & Docker driver, mTLS gateway via Homebrew or `systemd`, and `allow_driver_config` in platform `gateway.toml` / `gateway.d/*.toml`) | |
+| `dotdev update` | Download, verify SHA-256, and replace the binary (`darwin/arm64`, `darwin/amd64`, `linux/amd64`, `linux/arm64`) | `--check` |
 | `dotdev version` | Print CLI version and commit metadata | |
 
 ## Exit Codes
